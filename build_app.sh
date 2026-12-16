@@ -30,7 +30,7 @@ APP=dist/AICall.app
 rm -rf $APP; mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 swiftc -O -target arm64-apple-macos14.4 app/AICall.swift -o $APP/Contents/MacOS/AICall
 for b in arsear phonectl; do swiftc -O -target arm64-apple-macos14.4 $b.swift -o $APP/Contents/Resources/$b; done
-cp agent.py phone.py live.py aicall app/assets/AICall.icns $APP/Contents/Resources/   # aicall: 첫 설정 화면이 doctor·setup으로 쓴다
+cp agent.py phone.py live.py koread.py aicall app/assets/AICall.icns $APP/Contents/Resources/   # aicall: 첫 설정 화면이 doctor·setup으로 쓴다
 cat > $APP/Contents/Info.plist <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

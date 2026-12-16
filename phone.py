@@ -1,6 +1,6 @@
 """macOS 27 전화 앱 조작 — phonectl(접근성 기반 Swift 도구)을 부르는 얇은 래퍼.
 화면 좌표·마우스 이벤트 없이 전화 앱 키패드로 발신하고, 통화 중 배너 버튼으로 키패드·종료를 누른다."""
-import os, subprocess, time
+import os, subprocess, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CTL = os.path.join(HERE, "phonectl")
@@ -41,3 +41,34 @@ def state():
     """'incall' 또는 'idle'"""
     rc, out, _ = _run("state")
     return out.split(" ", 1)[0] if rc == 0 else "unknown"
+
+
+class watch_connect:
+    """상대가 전화를 받는 순간을 잡는다. 맥 통화 데몬이 연결될 때 한 번 남기는 시스템 로그를 실시간으로 본다.
+    발신 전에 만들어 둔다. 로그를 못 읽는 계정(관리자 아님)이면 거짓(False)으로 평가된다."""
+    PRED = 'process == "callservicesd" AND eventMessage BEGINSWITH "connectedChangedForCall"'
+
+    def __init__(self):
+        self.connected = threading.Event()
+        try:
+            self.p = subprocess.Popen(["/usr/bin/log", "stream", "--style", "compact", "--predicate", self.PRED],
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+        except OSError:
+            self.p = None
+            return
+        threading.Thread(target=self._read, daemon=True).start()
+        time.sleep(0.3)                        # 권한이 없으면 바로 끝난다
+
+    def __bool__(self):
+        return self.p is not None and self.p.poll() is None
+
+    def _read(self):
+        for line in self.p.stdout:
+            if "] connectedChangedForCall" in line:     # 첫 줄은 조건식을 되풀이하는 머리말이라 걸러낸다
+                self.connected.set()
+                return
+
+    def stop(self):
+        if self.p is not None:
+            self.p.terminate()
+            self.p.wait(timeout=2)

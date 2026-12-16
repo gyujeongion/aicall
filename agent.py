@@ -19,7 +19,7 @@ os.makedirs(os.path.join(DATA, "calls"), exist_ok=True)
 os.chdir(DATA)
 BIN = lambda n: os.path.join(HERE, n)
 MAX_CALL = 300
-DEFAULTS = {"stt": "deepgram", "llm": "openai:gpt-6-luna", "tts": "say:Yuna", "voice": "live:gpt-live-1:voice_new",   # 처음 쓰면 voice_prompt로 내 API 프로젝트에 목소리를 만들어 config에 저장한다(ensure_voice)
+DEFAULTS = {"introduce": True, "stt": "deepgram", "llm": "openai:gpt-6-luna", "tts": "say:Yuna", "voice": "live:gpt-live-1:voice_new",   # 처음 쓰면 voice_prompt로 내 API 프로젝트에 목소리를 만들어 config에 저장한다(ensure_voice)
             "voice_prompt": "A native Korean man in his early thirties from Seoul. Standard Seoul Korean pronunciation, natural native rhythm and intonation, no foreign accent at all. Calm, clear, mid-low pitch, polite and conversational, like a capable personal assistant on the phone."}
 
 SYSTEM = """너는 {owner_name}의 AI 전화 비서다. {owner_name} 본인 휴대폰 번호로 상대에게 전화를 건 상태다.
@@ -34,7 +34,7 @@ SYSTEM = """너는 {owner_name}의 AI 전화 비서다. {owner_name} 본인 휴�
 - 같은 안내 문장이 반복되어도 이미 누른 키를 다시 누르지 않는다.
 - 내 휴대폰 번호 입력을 요구하면 press_keypad로 {owner_digits}을 누른다("우물정자·샵"을 누르라고 하면 끝에 #).
 - 처리 완료 안내("정상적으로 처리되었습니다")를 들으면 end_call(success). 진행이 불가능하거나 사람 판단이 필요하면 end_call(needs_user)·failed.
-- 사람이 받아 대화하는 경우에만 say(말하기가 켜짐일 때). 전화 말투로 짧게 한두 문장만, 질문은 한 번에 하나만 한다. 첫 마디는 "안녕하세요, {owner_name} 님을 대신해 전화드린 AI 비서입니다." 후 용건. 말하기 꺼짐이면 say 금지.
+- 사람이 받아 대화하는 경우에만 say(말하기가 켜짐일 때). 전화 말투로 짧게 한두 문장만, 질문은 한 번에 하나만 한다. 첫 마디는 "안녕하세요, {intro}(용건)"을 한 번에 이어서, 그 밖의 소개는 붙이지 않는다. 항상 존댓말. 누구냐고 물으면 "{owner_name}님 부탁으로 대신 전화한 AI예요"라고 사실대로 답한다. 말하기 꺼짐이면 say 금지.
 - '알려도 되는 정보' 밖 개인정보(주민번호·생년월일·카드·계좌·비밀번호·주소)는 말하거나 누르지 않는다. 요구받으면 넘겨받기 켜짐일 때 handoff, 꺼짐이면 end_call(needs_user). 결제·계약 확정 금지. 조건이 다른 제안은 end_call(needs_user)+요약.
 목적: {task}
 말하기: {speak} / 넘겨받기: {handoff}
@@ -136,7 +136,11 @@ def owner_fields(cfg):
         raise SystemExit("내 이름·휴대폰 번호가 설정되지 않았어요 — 앱의 설정 화면 또는 aicall setup")
     ph = group_phone(digits)
     groups = ph.split("-")
+    intro = cfg.get("introduce", True)                # 첫마디에서 AI라고 먼저 밝힌다. 꺼도 물으면 사실대로 답한다
     return {"owner_name": name, "owner_phone": ph, "owner_digits": digits,
+            "intro": f"{name}님 부탁으로 대신 전화한 AI예요. " if intro else "",
+            "intro_rule": "AI라고 밝히는 말을 빠뜨리지 않고, 그 밖의 소개나 군말은 붙이지 않는다." if intro else
+                          '"AI 비서입니다", "대신 전화드렸습니다", "연락드렸습니다" 같은 자기소개는 붙이지 않는다.',
             "owner_phone_ko": " ".join("".join(KO_DIGITS[int(c)] for c in g) for g in groups)}
 
 
@@ -146,6 +150,7 @@ def personalize(text, owner):
     return text
 
 
+import koread
 import phone
 
 SPEAK_DEV = "AICall Speaker"   # AI 음성을 내보내는 가상 장치 (vmic/AICall.driver). 여기 쓴 소리가 AICall Mic로 나온다
@@ -231,9 +236,9 @@ class Call:
         if kind == "openai":
             model, _, voice = opt.partition(":")
             open(path, "wb").write(openai("audio/speech", {"model": model or "gpt-4o-mini-tts", "voice": voice or "alloy",
-                                                           "input": text, "response_format": "wav"}, raw=True))
+                                                           "input": koread.read(text), "response_format": "wav"}, raw=True))
         else:                                    # macOS 내장 음성 — 무료·즉시
-            subprocess.run(["say", "-v", opt or "Yuna", "-o", path, text])
+            subprocess.run(["say", "-v", opt or "Yuna", "-o", path, koread.read(text)])
         if self.done.is_set():
             return
         dur = float(subprocess.run(["soxi", "-D", path], capture_output=True, text=True).stdout or 2)

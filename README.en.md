@@ -44,7 +44,7 @@ macOS 27 ships a native **Phone app** that places calls through your iPhone (Con
 
 1. **Dial** — AICall drives the Phone app through the Accessibility API: types the number, presses call, opens the keypad, hangs up. No screen coordinates, no mouse.
 2. **Listen** — a Core Audio process tap reads the call audio straight from the system's call service, before it reaches your speakers.
-3. **Decide** — the first words tell a phone menu from a person. A menu goes to a judge model that presses keys while the prompt is still playing (most menus require it). A person gets the realtime voice model, which introduces itself as an AI assistant calling for you. If a "person" later says *press 1 for…*, it switches back.
+3. **Decide** — the first words tell a phone menu from a person. A menu goes to a judge model that presses keys while the prompt is still playing (most menus require it). A person gets the realtime voice model, which says it is an AI calling for you and goes straight to the point. If a "person" later says *press 1 for…*, it switches back.
 4. **Speak** — the AI's voice plays into *AICall Speaker*, a virtual device paired with *AICall Mic*, which the Phone app uses as its microphone.
 
 Every call leaves a transcript in `~/Library/Application Support/AICall/calls/`, and optionally a stereo recording (left: them, right: AI).
@@ -55,7 +55,8 @@ Calls with people use **GPT-Live**, a realtime speech-to-speech model: it hears,
 
 ## Safety rules built in
 
-- The AI says up front that it is an AI calling on your behalf.
+- The AI says up front that it is an AI calling on your behalf. You can turn that off with `aicall config --introduce off`; asked who or what it is, it still answers truthfully.
+- On mobile numbers the AI says "여보세요?" (hello?) the moment the call is picked up, and hangs up after 10 seconds of silence. This needs a Mac admin account; otherwise it waits for the other person to speak first.
 - It only ever shares your name and number. Resident ID, birth date, card or account numbers and passwords are never spoken or typed — it notifies you to enter them yourself.
 - No payments, deposits or contract commitments; anything off-script ends as `needs_user` with a summary.
 - Calls go out on your own line only. No caller-ID spoofing.

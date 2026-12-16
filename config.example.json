@@ -2,6 +2,7 @@
   "owner_name": "",
   "owner_phone": "",
   "llm": "openai:gpt-6-luna",
+  "introduce": true,
   "record": false,
   "monitor": false
 }

@@ -531,7 +531,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         taskHint.isHidden = !task.string.isEmpty
         callKey.alphaValue = ready ? 1 : 0.35
         hint.stringValue = ready ? "엔터를 누르면 \(practice ? "시작해요" : "걸어요"). 줄바꿈은 Shift+엔터."
-            : (practice ? "시작하면 먼저 말을 걸어 주세요. 내가 상대 역할이에요." : "자동 안내면 AI가 번호를 누르고, 사람이 받으면 비서라고 밝힌 뒤 대화해요.")
+            : (practice ? "시작하면 먼저 말을 걸어 주세요. 내가 상대 역할이에요." : "자동 안내면 AI가 번호를 누르고, 사람이 받으면 직접 대화해요.")
         if !practice {
             if nameMode { setStatus(!Book.allowed ? "연락처 권한이 없어요 — 설정 > 연락처" : hits.isEmpty ? "연락처에서 못 찾았어요" : "후보를 골라 주세요", Book.allowed ? nil : Pal.orange) }
             else { setStatus(callee ?? (number.stringValue.isEmpty ? "번호나 연락처 이름을 넣어요" : "대기 중")) }

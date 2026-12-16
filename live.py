@@ -1,10 +1,11 @@
 """GPT-Live 통합 음성 통화 — 사람과 대화하는 통화(--speak, --practice) 전용.
 듣기·생각·말하기를 한 세션이 하고, 키패드·종료·넘겨받기는 도구 호출로만 실행한다.
 금지 정보(주민번호·카드 등)는 모델에게 아예 주지 않는다. GPT-Live는 발화를 내보내기 전에 막을 수 없기 때문이다."""
-import array, asyncio, base64, json, os, queue, re, signal, subprocess, threading, time, urllib.error, urllib.request
+import array, asyncio, atexit, base64, json, os, queue, re, signal, subprocess, threading, time, urllib.error, urllib.request
 
 import websockets
 
+import koread
 import phone
 
 URL = "wss://api.openai.com/v1/live/sessions"
@@ -20,20 +21,36 @@ YOUNG_SEC = 8.0                            # 사람으로 본 뒤 이 시간 안
 END_SILENCE = 0.6                          # AI 음성에 이만큼 무음이 이어지면 한 발화가 끝난 것으로 본다
 UTTER_END = 0.35                           # 상대 소리가 이만큼 끊기면 ARS 판단 엔진에 문장을 넘긴다
 ARS_WORDS = re.compile(r"고객|센터|안내|서비스|상담|번을|눌러|수신|거부|텔레콤|카드|은행|보험|증권|시스템|자동|ARS|에이알에스")
+HELLO = "여보세요?"                        # 휴대폰은 받는 순간 이 말을 먼저 한다. 상대 첫마디를 기다리면 서로 기다리다 몇 초가 빈다
+ANSWERED = re.compile(r"여보세요|누구|^(네|예|응|어)(?![가-힣])")   # 전화를 받은 사람이 하는 첫말
+HELLO_DELAY = 0.4                          # 받은 뒤 폰을 귀에 댈 짧은 틈
+HELLO_EVERY, HELLO_MAX = 3.0, 3            # 대답이 없으면 3초마다, 모두 3번
+NO_ANSWER_SEC = 10.0                       # 받은 뒤 이만큼 말이 없으면 끊는다
+SOUND_GRACE = 1.5                          # 소리가 막 들렸으면 말인지(받아쓰기가 나오는지) 이만큼 기다려 본다
+NUDGE_SEC = 2.5                            # 상대가 말했는데 AI가 이만큼 조용하면 용건을 말하게 한다
 MAX_HOLD = 20.0                            # 이보다 오래 못 내보낸 음성은 이미 늦은 말이라 버린다
 RAW = ["-t", "raw", "-r", str(RATE), "-e", "signed", "-b", "16", "-c", "1"]
 
-INSTRUCTIONS = """너는 {owner_name}의 AI 전화 비서다. {owner_name} 본인 휴대폰 번호로 상대에게 전화를 건 상태다.
+INSTRUCTIONS = """너는 {owner_name}님의 부탁으로 대신 전화하는 AI다. {owner_name} 본인 휴대폰 번호로 상대에게 전화를 건 상태다.
 한국어로 자연스러운 전화 말투로 짧게, 한 번에 한두 문장만 말한다. 질문은 한 번에 하나만 한다.
 상대 목소리가 들리기 전에는 말하지 않는다. 신호음이 들리면 기다린다.
-사람이 받으면 첫 마디에서 {owner_name} 님을 대신해 전화한 AI 비서라고 밝히고 바로 용건을 말한다.
+전화가 연결되면 "여보세요?"는 이미 네 목소리로 나가 있다. 너는 "여보세요"를 다시 말하지 않는다.
+상대가 대답하면 네 첫마디는 "안녕하세요, {intro}" 뒤에 바로 용건을 이어 한 번에 말한다. {intro_rule}
+상대가 누구든(친구·가족이어도, 반말을 해도) 끝까지 존댓말로 말한다.
+첫마디 예(말투만 참고하고 내용은 아래 목적에서 가져온다): 예약이면 "안녕하세요, {intro}토요일 저녁 일곱 시에 두 명 예약되나요?", 문의면 "안녕하세요, {intro}오늘 몇 시까지 하세요?", 전할 말이면 "안녕하세요, {intro}{owner_name}님이 지금 아래층으로 내려오시래요."
+상대가 누구냐고 묻거나 사람인지 AI인지 물으면 "{owner_name}님 부탁으로 대신 전화한 AI예요"라고 짧게 사실대로 답하고 용건으로 돌아간다.
+이 번호는 {owner_name}의 번호라 상대가 너를 {owner_name}으로 착각하기 쉽다. 상대가 이름이나 "오빠·자기야·형" 같은 호칭으로 너를 부르면 그 대답의 첫 문장에서 먼저 바로잡는다. 예: 상대 "어 ○○아 왜" → 너 "안녕하세요, {owner_name}님 말고 대신 전화한 AI예요. (이어서 용건)". {owner_name} 본인이나 사람인 척하지 않고, 목적에 없는 약속이나 본인이 할 법한 말("이따 봐", "들어가서 얘기해")을 지어내지 않는다.
 사람이 번호를 누르라고 하면 press_keypad 도구로 누른다. 말로 번호를 말하지 않는다.
 상대가 통화를 마무리하거나 진행할 수 없으면 짧게 한 마디로 인사한다. 키패드는 반드시 도구로 누른다.
 녹음된 ARS 안내는 별도 시스템이 처리하니 ARS에게는 아무 말도 하지 않고 도구도 부르지 않는다.
 Interruption policy: 상대가 말을 시작하면 말을 멈추고 듣는다.
 네가 아는 개인정보는 아래 '알려도 되는 정보'뿐이다. 그 밖의 정보(주민번호·생년월일·카드·계좌·주소·비밀번호)는 모른다고 말하고, 상대가 요구하면 handoff 도구를 부른다.
 결제·선결제·위약금 동의·계약 확정은 하지 않는다. 조건이 목적과 다르면 내용을 확인한 뒤 end_call(needs_user)로 끝낸다.
-숫자는 한국어 읽는 법으로 말한다. 날짜는 한자어(십일월 십사일), 시각은 고유어 시와 한자어 분(일곱 시 삼십 분), 사람 수는 고유어(두 명)다. 14일을 "열네 일", "열넷"으로 말하지 않는다. 전화번호는 숫자 하나씩 읽는다.
+숫자와 단위는 한국 사람이 전화에서 말하는 대로 읽는다. 목적에 한글로 적힌 숫자는 적힌 그대로 말하고, 상대가 말한 숫자를 되물을 때도 같은 방식으로 읽는다.
+- 하나둘셋으로 세는 것: 시(저녁 일곱 시), 시간(두 시간), 사람(두 명, 세 분), 개·장·잔·병·마리·대·번(한 개, 두 번), 나이 살(다섯 살).
+- 일이삼으로 읽는 것: 날짜(십이월 십구일, 유월, 시월), 분(사십 분), 돈(삼만 오천 원, 만 원), 층·호·번지(이 층), 인분(삼 인분), 개월(삼 개월), 박(이박 삼일), 퍼센트, 킬로.
+- 시각은 24시간제로 말하지 않는다. 19시는 "저녁 일곱 시", 14시 30분은 "오후 두 시 반". 30분은 "반"이라고 한다.
+- 어림수는 붙여 말한다: 두세 명, 서너 개, 이삼일, 이삼십 분. 전화번호·예약번호는 하나씩 읽고 0은 "공"이다.
 목적: {task}
 알려도 되는 정보: 이름 {owner_name}, 연락처 {owner_phone_ko}(키패드로 누를 때는 {owner_digits}) {extra}"""
 
@@ -57,39 +74,6 @@ JUDGE_TOOLS = [
         "outcome": {"type": "string", "enum": ["success", "failed", "needs_user"]}, "summary": {"type": "string", "description": "결과를 사용자에게 알리는 한 문장. 해요체. 예: 예약이 잡혔어요."}}, "required": ["outcome", "summary"]}}},
     {"type": "function", "function": {"name": "continue_call", "description": "통화 계속", "parameters": {"type": "object", "properties": {}}}},
 ]
-
-
-SINO = "영 일 이 삼 사 오 육 칠 팔 구".split()
-NATIVE = {1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열", 11: "열한", 12: "열두", 20: "스무"}
-TENS = {10: "열", 20: "스물", 30: "서른", 40: "마흔", 50: "쉰"}
-
-
-def sino(n):
-    if n == 0:
-        return "영"
-    out = ""
-    for unit, name in ((1000, "천"), (100, "백"), (10, "십")):
-        d, n = divmod(n, unit)
-        if d:
-            out += ("" if d == 1 else SINO[d]) + name
-    return out + (SINO[n] if n else "")
-
-
-def native(n):
-    if n in NATIVE:
-        return NATIVE[n]
-    t, u = n - n % 10, n % 10
-    return (TENS.get(t, sino(t)) + (NATIVE[u] if u else "")) if t in TENS else sino(n)
-
-
-def ko_numbers(text):
-    """목적 문장의 날짜·시각·인원을 한국어 읽는 방식 그대로 글자로 바꾼다 (GPT-Live가 14일을 '열네 일'로 읽는 문제)."""
-    month = {6: "유월", 10: "시월"}
-    text = re.sub(r"(\d{1,2})\s*월", lambda m: month.get(int(m[1]), sino(int(m[1])) + "월"), text)
-    text = re.sub(r"(\d{1,2})\s*일", lambda m: sino(int(m[1])) + "일", text)
-    text = re.sub(r"(\d{1,2})\s*시(?!간)", lambda m: native(int(m[1])) + " 시", text)
-    text = re.sub(r"(\d{1,2})\s*분", lambda m: sino(int(m[1])) + " 분", text)
-    return re.sub(r"(\d{1,3})\s*(명|사람|개|장|잔|병)", lambda m: native(int(m[1])) + " " + m[2], text)
 
 
 # 사람이 받지 못한 통화(음성사서함·꺼짐·거절·통화중·없는 번호). 받아쓰기가 "사서함"을 "사섬"으로 깨뜨리는 일이 있어 낱말을 느슨하게 잡는다.
@@ -138,11 +122,15 @@ class Session:
         self.gate, self.held, self.held_at, self.talking, self.quiet_bytes = False, bytearray(), 0.0, False, 0   # 상대가 말하는 동안 AI 음성을 붙잡는 출구
         self.said_held = ""                    # 상대가 사람인지 모르는 동안 만들어진 AI 말
         self.record, self.rec_rx, self.rec_tx = None, None, None
-        self.rec_t0, self.rec_tx_bytes = 0.0, 0
+        self.rec_t0, self.rec_tx_bytes, self.rec_rx_bytes = 0.0, 0, 0
         self.heard_at = 0.0
         self.marks = {}                        # 첫 응답 지연 분석용: 단계별 첫 시각
         self.said_at, self.audio_at = 0.0, 0.0  # AI 대사 글자·말소리가 마지막으로 도착한 시각 (재생 시각이 아니다)
         self.ai_pending = False                # 아직 종료 판정을 받지 않은 AI 발화가 있다
+        self.watch = None                      # 전화가 연결되는 순간을 알려 주는 로그 감시 (phone.watch_connect)
+        self.picked_at = 0.0                   # 상대가 받은 시각 (watch가 잡은 실제 연결 시각)
+        self.hello, self.hellos, self.hello_at, self.nudged = [], 0, 0.0, False   # 받자마자 트는 "여보세요?" 음성들, 튼 횟수와 마지막 시각
+        self.sent_bytes, self.deaf_ms = 0, 0.0  # 모델에 보낸 소리 길이. 이 시각(ms) 전의 소리를 받아쓴 글자는 받기 전 컬러링이라 버린다
         self.cut = False                       # 상대가 끊었다: 쌓인 AI 음성을 버리고 재생을 멈춘다
         self.monitor, self.mon, self.mon_q = None, None, None   # monitor: AI 음성을 사용자 스피커로도 내보내는 명령
         self.mon_on = False                    # 지금 스피커로도 내보내는가 (통화 중 앱에서 바꿀 수 있다)
@@ -172,7 +160,7 @@ class Session:
         self.out_q.put(b)
         if self.mon_q and self.mon_on:
             self.mon_q.put(b)
-        if self.rec_tx:                            # 실제 재생 시각에 맞춰 앞 공백을 채워 쓴다 (받은 소리 파일과 시간축을 맞추려고)
+        if self.rec_tx and self.rec_t0:            # 실제 재생 시각에 맞춰 앞 공백을 채워 쓴다 (받은 소리 파일과 시간축을 맞추려고)
             start = max(self.playing_until, time.time())
             gap = int((start - self.rec_t0) * RATE) * 2 - self.rec_tx_bytes
             if gap > 0:
@@ -246,6 +234,45 @@ class Session:
                 self.said, self.said_held = self.said + self.said_held, ""
                 self.said_at, self.ai_pending = now, True
 
+    def _fresh(self):
+        """상대 말이 아직 한 번도 기록되지 않았다."""
+        return not any(x.startswith("상대:") for x in self.call.convo)
+
+    def _pickup(self):
+        """휴대폰: 받는 순간부터 "여보세요?"를 되풀이하고, 실제 말이 받아쓰기로 잡히면 멈춘다(그다음은 _utterance). 끝까지 말이 없으면 끊는다.
+        반환: 모델에게 보낼 지시 또는 None."""
+        now = time.time()
+        if not self.picked_at:
+            if not (self.watch and self.watch.connected.is_set()):
+                return None
+            self.picked_at = now
+            self.mark("상대가 받음")
+            if self.hello and not self.call.human:  # 받기 전 연결음·컬러링을 받아쓴 글자와 거기에 대고 만든 AI 말은 버린다
+                self.heard = ""
+                self.held.clear(); self.said_held = ""
+                self.deaf_ms = self.sent_bytes / (RATE * 2) * 1000 + 500   # 받아쓰기의 시각은 실제보다 0.5초쯤 늦게 찍힌다
+        if not self.hello or self.call.ars:
+            return None
+        if self.call.human:
+            quiet_from = max(self.speech_until, self.last_voice, self.heard_at)
+            if not self.nudged and not self.said_at and not self.held and now - quiet_from > NUDGE_SEC:
+                self.nudged = True
+                self.call.emit("게이트", "AI가 조용해 용건을 말하게 함")
+                return f"상대가 대답했다. 기다리지 말고 지금 바로 \"안녕하세요, {self.call.owner['intro']}\" 뒤에 아래 용건을 이어 한 번에 말한다. 다른 내용을 지어내지 않는다.\n용건: {koread.read(self.call.a.task)}"
+            return None
+        since = now - self.picked_at
+        if since < HELLO_DELAY or self.heard.strip() or not self._fresh():
+            return None
+        checking = now - self.last_voice < SOUND_GRACE and self.last_voice > self.hello_at   # 무슨 소리가 났다: 말인지 확인하는 중
+        if self.hellos < HELLO_MAX and now - self.hello_at >= HELLO_EVERY and not (checking and now - self.hello_at < HELLO_EVERY + SOUND_GRACE):
+            self._play(self.hello[self.hellos % len(self.hello)])
+            self.hellos += 1; self.hello_at = now
+            self.call.emit("AI말함", HELLO)
+        elif since >= NO_ANSWER_SEC and not (checking and since < NO_ANSWER_SEC + SOUND_GRACE * 2):
+            self.call.emit("판정", "받았지만 말이 없음")
+            self.call.end("failed", "전화를 받았지만 말이 없어 끊었어요")
+        return None
+
     def _utterance(self):
         """상대 말이 끊기면 문장을 ARS 판단 엔진에 넘긴다. 사람이 받으면 그때부터 GPT-Live가 대화한다."""
         if not self.gate or not self.heard.strip():
@@ -253,19 +280,22 @@ class Session:
         now, text = time.time(), self.heard.strip()
         if self.call.human:
             return self._recheck(now, text)
-        if not self.call.convo and self.call.num.startswith("01") and now - self.heard_at >= 0.1 \
+        waiting = self.hello and not self.picked_at        # 아직 받기 전이다: 연결음·컬러링을 사람으로 보지 않는다 (사서함·꺼짐 안내만 본다)
+        if not waiting and self._fresh() and self.call.num.startswith("01") and now - self.heard_at >= 0.1 \
                 and not (NOT_PERSON.search(text) or ARS_WORDS.search(text) or unanswered(text)):
             # 휴대폰 번호는 사람이 받는다고 먼저 본다: 받아쓰기 첫 조각만 와도 바로 대화를 시작한다 (말이 끝나길·판단 엔진을 기다리지 않음)
             self.mark("사람 판별")
             return self.call.act({"action": "human"})
         if now - self.last_voice < UTTER_END:
             return
-        if not self.call.convo and unanswered(text):    # 사람이 받지 않았다 → 사서함에 말하거나 기다리지 않고 바로 실패로 끊는다
+        if self._fresh() and unanswered(text):    # 사람이 받지 않았다 → 사서함에 말하거나 기다리지 않고 바로 실패로 끊는다
             self.flush("user")
             self.call.emit("판정", "상대가 받지 못함(사서함·꺼짐·거절 등)")
             self.call.end("failed", "전화를 받지 않았어요(음성사서함·꺼짐·거절·통화중 중 하나) — 통화 기록 확인")
             return
-        if not self.call.convo and now - self.heard_at >= 0.3 and looks_human(text):
+        if waiting and self.watch and not ANSWERED.search(text):   # 연결 신호를 놓쳤어도 전화를 받은 말이 들리면 아래로 내려가 대화를 시작한다
+            return
+        if self._fresh() and now - self.heard_at >= 0.3 and looks_human(text):
             self.flush("user")
             self.mark("사람 판별")
             self.call.act({"action": "human"})
@@ -391,6 +421,8 @@ class Session:
                 self._route(b)
                 self._release()
             elif t == "session.input_transcript.delta":
+                if j.get("start_ms", self.deaf_ms) < self.deaf_ms:
+                    continue
                 self.flush("ai"); self.heard += j.get("delta", ""); self.heard_at = time.time()
                 self.mark("받아쓰기 첫 글자")
                 if self.line() != "human":
@@ -420,15 +452,18 @@ class Session:
             b = await loop.run_in_executor(None, self.src.stdout.read, CHUNK)
             if not b:
                 return
-            if self.rec_rx:
-                self.rec_rx.write(b)
             now = time.time()
+            if self.rec_rx:
+                self.rec_rx.write(b); self.rec_rx_bytes += len(b)
+                t0 = now - self.rec_rx_bytes / (RATE * 2)      # 통화 소리가 처음 잡힌 시각. 세션 준비 중 밀린 소리를 몰아 읽으므로 가장 이른 값이 맞다
+                self.rec_t0 = min(self.rec_t0 or t0, t0)
             if self.echo_gate and now < self.speech_until + 0.3:
                 b = bytes(len(b))                  # 스피커로 듣는 연습: 내 목소리가 마이크로 되돌아오지 않게 막는다
             elif loud(b):
                 self.last_voice, self.wait_reply = now, True
                 self.mark("통화 소리 첫 감지")
             await self.send({"type": "session.input_audio.append", "audio": base64.b64encode(b).decode()})
+            self.sent_bytes += len(b)
 
     async def run(self, is_phone):
         if self.call.done.is_set():
@@ -443,10 +478,9 @@ class Session:
             threading.Thread(target=self._monitor_writer, daemon=True).start()
         if self.record:                            # config.json record=true: 들은 소리(.rx.pcm)와 내보낸 소리(.tx.pcm)를 남긴다
             self.rec_rx, self.rec_tx = open(self.record + ".rx.pcm", "wb"), open(self.record + ".tx.pcm", "wb")
-            self.rec_t0 = time.time()
         call = self.call
         start = {"type": "session.start", "session": {
-            "model": self.model, "instructions": self.voice_prompt + "\n" + personalize(INSTRUCTIONS, call.owner).replace("{task}", ko_numbers(call.a.task)).replace("{extra}", ko_numbers(call.a.extra)),
+            "model": self.model, "instructions": self.voice_prompt + "\n" + personalize(INSTRUCTIONS, call.owner).replace("{task}", koread.read(call.a.task, keypad=True)).replace("{extra}", koread.read(call.a.extra, keypad=True)),
             "audio": {"format": {"type": "audio/pcm", "rate": RATE}, "output": {"voice": {"id": self.voice} if self.voice.startswith("voice_") else self.voice}},
             "delegation": {"type": "responses", "responses": {"model": self.backend, "tools": TOOLS, "tool_choice": "auto"}}}}
         async with websockets.connect(URL, additional_headers={"Authorization": f"Bearer {self.key}"}, max_size=None) as self.ws:
@@ -460,6 +494,9 @@ class Session:
             t0, last_state, idle_n, hung = time.time(), 0.0, 0, False
             while time.time() - t0 < MAX_CALL and not call.done.is_set():
                 await asyncio.sleep(0.05)
+                order = self._pickup()
+                if order:
+                    await self.send({"type": "session.instructions.append", "event_id": "nudge", "delegation_id": None, "content": order})
                 self._release()
                 self._utterance()
                 if is_phone and time.time() - t0 > 12 and time.time() - last_state > 0.5:   # 상태 조회는 0.08초. 끊김을 1초 안에 알아챈다
@@ -598,6 +635,71 @@ def ensure_voice(call, cfg, cfg_path, api_key, voice):
     return new
 
 
+HELLO_STYLES = ["밝고 가볍게", "조금 천천히, 들리는지 확인하듯", "또렷하게, 끝을 조금 더 올려서"]   # 같은 녹음이 되풀이되면 기계 티가 난다
+
+
+async def _record_hello(api_key, model, voice, voice_prompt, style):
+    """"여보세요?" 한마디만 시키는 짧은 세션. 글자가 정확히 맞을 때만 앞뒤 무음을 잘라 돌려준다."""
+    said, pcm, last = "", b"", 0.0
+    start = {"type": "session.start", "session": {"model": model, "instructions": voice_prompt + f"\n너는 전화를 건 사람이다. 세션이 시작되면 곧바로 {style} {HELLO} 한마디만 하고 아무 말도 하지 않는다.",
+             "input": [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": f"지금 바로 한국어로 {style} {HELLO} 라고만 말하고 멈춘다."}]}],
+             "audio": {"format": {"type": "audio/pcm", "rate": RATE}, "output": {"voice": {"id": voice} if voice.startswith("voice_") else voice}}}}
+    async with websockets.connect(URL, additional_headers={"Authorization": f"Bearer {api_key}"}, max_size=None) as ws:
+        await ws.send(json.dumps(start))
+        started, t0 = False, time.time()
+        while time.time() - t0 < 8 and not (last and time.time() - last > 0.8):
+            if started:
+                await ws.send(json.dumps({"type": "session.input_audio.append", "audio": base64.b64encode(bytes(CHUNK)).decode()}))
+            try:
+                j = json.loads(await asyncio.wait_for(ws.recv(), 0.05))
+            except asyncio.TimeoutError:
+                continue
+            t = j.get("type")
+            if t == "session.started":
+                started = True
+            elif t == "session.output_transcript.delta":
+                said += j.get("delta", "")
+            elif t == "session.output_audio.delta":
+                b = base64.b64decode(j["delta"]); pcm += b
+                if loud(b):
+                    last = time.time()
+            elif t == "error":
+                raise RuntimeError(json.dumps(j.get("error", j), ensure_ascii=False)[:200])
+        await ws.send(json.dumps({"type": "session.close"}))
+    if re.sub(r"[^가-힣]", "", said) != "여보세요":
+        return b""
+    step = RATE // 50 * 2                      # 20ms
+    on = [i for i in range(0, len(pcm), step) if loud(pcm[i:i + step])]
+    return pcm[max(0, on[0] - step):on[-1] + step * 5] if on else b""
+
+
+def ensure_hello(call, api_key, model, voice, voice_prompt, folder):
+    """받자마자 틀 "여보세요?" 셋을 통화와 같은 목소리로 한 번 만들어 저장해 둔다. 하나도 못 만들면 빈 목록(예전처럼 상대 첫마디를 기다린다)."""
+    paths = [os.path.join(folder, f"hello_{voice}_{i}.pcm") for i in range(len(HELLO_STYLES))]
+
+    async def make(path, style):
+        for _ in range(4):
+            try:
+                b = await _record_hello(api_key, model, voice, voice_prompt, style)
+            except Exception as e:  # noqa: BLE001
+                call.emit("오류", f"첫인사 음성 {repr(e)[:120]}"); continue
+            if b:
+                open(path, "wb").write(b)
+                return
+
+    async def make_all(todo):
+        await asyncio.gather(*(make(p, st) for p, st in todo))
+
+    todo = [(p, st) for p, st in zip(paths, HELLO_STYLES) if not os.path.exists(p)]
+    if todo:
+        call.emit("음성", "처음이라 '여보세요?' 음성을 만들어요 (10초쯤)")
+        asyncio.run(make_all(todo))
+    out = [open(p, "rb").read() for p in paths if os.path.exists(p)]
+    if not out:
+        call.emit("오류", "첫인사 음성을 못 만들어 상대 첫마디를 기다려요")
+    return out
+
+
 def run_call(call, a, cfg, api_key, llm, arsear, finish, cfg_path):
     """연습이면 마이크·스피커, 전화면 통화 소리 탭·BlackHole을 연결해 GPT-Live 세션을 돌린다."""
     if call.done.is_set():
@@ -619,6 +721,12 @@ def run_call(call, a, cfg, api_key, llm, arsear, finish, cfg_path):
         env = os.environ.copy()
         echo = not cfg.get("headphones")
     else:
+        mobile = call.num.startswith("01")     # 유선·080은 자동 안내일 수 있어 먼저 말하지 않는다
+        hello = ensure_hello(call, api_key, model, voice, cfg.get("voice_prompt", ""), os.path.dirname(cfg_path)) if mobile else []
+        watch = phone.watch_connect()
+        atexit.register(watch.stop)            # 중간에 끝나도 로그 감시가 남지 않게
+        if not watch:
+            call.emit("오류", "전화 연결 순간을 알 수 없어 상대 첫마디를 기다려요"); hello = []
         ok, msg = phone.set_mic(PHONE_MIC); call.emit("마이크", msg)
         if not ok:
             return finish(call, "failed", "전화 앱 마이크 설정 실패")
@@ -640,6 +748,7 @@ def run_call(call, a, cfg, api_key, llm, arsear, finish, cfg_path):
     if not a.practice:                        # 연습은 이미 스피커로 나온다. 통화는 늘 열어 두고 앱 단추(mon_on)로 켜고 끈다
         s.monitor = ["sox", "-q", "--buffer", "4096", *RAW, "-", "-r", str(cfg.get("out_rate", 48000)), "-d"]
         s.mon_on = bool(cfg.get("monitor"))
+        s.watch, s.hello = watch, hello
     call.live_session = s                     # 앱 스피커 단추가 이 세션의 mon_on을 바꾼다 (call.live는 받아쓰기 중간 글자라 다른 이름)
     try:
         asyncio.run(s.run(not a.practice))

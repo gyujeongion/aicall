@@ -69,6 +69,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(s.out_q.empty())
         self.assertTrue(c.cancelled)
 
+    def test_introduces_as_ai_unless_turned_off(self):
+        me = dict(agent.DEFAULTS, owner_name='사용자', owner_phone='01012345678')
+        for text in (agent.SYSTEM, live.INSTRUCTIONS):
+            on = agent.personalize(text, agent.owner_fields(me))
+            off = agent.personalize(text, agent.owner_fields(dict(me, introduce=False)))
+            self.assertIn('안녕하세요, 사용자님 부탁으로 대신 전화한 AI예요. ', on)
+            self.assertNotIn('안녕하세요, 사용자님 부탁으로', off)
+            self.assertIn('대신 전화한 AI예요"라고', off)         # 꺼도 물으면 사실대로 답한다
+            self.assertNotIn('{intro', on + off)
+
     def test_handoff_off_ends_needs_user(self):
         c = self.call(handoff=False)
         with patch.object(agent.subprocess, 'run') as run:

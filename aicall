@@ -4,7 +4,7 @@
   aicall call 0212345678|연락처이름 "목적..." [--speak] [--practice] [--no-handoff] [--brain auto|external] [--follow]
   aicall events [--since N] [--wait 10]      # 새 발화·상태 이벤트 (JSON)
   aicall press 1        aicall say "안녕하세요"        aicall end success "요약"
-  aicall status         aicall config [--llm openai:gpt-6-luna] [--tts say:Yuna]
+  aicall status         aicall config [--llm openai:gpt-6-luna] [--tts say:Yuna] [--introduce on|off]
   aicall contacts 이름                        # 맥 연락처에서 이름으로 번호 찾기 (권한은 앱에 있다)
   aicall doctor [--json]                      # 설치·설정 점검 (무엇이 빠졌고 어떻게 고치는지)
   aicall setup [--key sk-...] [--name 이름] [--phone 번호]   # API 키·내 이름·번호 저장 (빠진 값은 물어본다)
@@ -267,6 +267,8 @@ def main():
         for k in ("stt", "llm", "tts"):
             if opt("--" + k):
                 c[k] = opt("--" + k)
+        if opt("--introduce"):                          # 사람에게 AI라고 먼저 밝히기 (기본 on)
+            c["introduce"] = opt("--introduce") != "off"
         os.makedirs(DATA, exist_ok=True); json.dump(c, open(CFG, "w"), ensure_ascii=False, indent=2); out(c)
     elif cmd == "doctor":
         res = checks()

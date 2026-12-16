@@ -12,6 +12,7 @@ QUIET = bytes(R // 10)                         # 0.1초 무음
 class Call:
     def __init__(self, num="0212345678"):           # 기본은 유선 번호(예전 판별 경로). 휴대폰 경로는 따로 시험
         self.events, self.human, self.ars, self.convo, self.num = [], False, False, [], num
+        self.owner = {"intro": ""}
         self.done = threading.Event()
     def on_interim(self, t): pass
     def emit(self, k, v): self.events.append((k, v))
@@ -104,6 +105,88 @@ def test_utterance_goes_to_engine():
     s.call.on_final = got.append; s.call.convo = ["x"]
     s.heard = "일 번을 눌러주세요"; s.last_voice = 0.0; s.heard_at = 0.0; s._utterance()
     assert got == ["일 번을 눌러주세요"]
+
+
+class Watch:
+    """phone.watch_connect 대역: 연결 신호를 시험이 직접 켠다."""
+    def __init__(self): self.connected = threading.Event()
+
+
+def mobile():
+    s = session(); s.call.num = "01012345678"; s.hello = [VOICE * 3, VOICE * 4, VOICE * 5]; s.watch = Watch(); s.ends = []
+    s.call.act = lambda a: setattr(s.call, "human", a["action"] == "human")
+    s.call.end = lambda o, m: (s.ends.append(o), s.call.done.set())
+    return s
+
+
+def picked(s, ago):
+    """상대가 ago초 전에 받은 상태로 만든다."""
+    s.watch.connected.set(); s._pickup(); s.picked_at = time.time() - ago
+
+
+def test_greets_right_after_pickup_without_hearing_anything():
+    s = mobile()
+    assert s._pickup() is None and played(s) == 0, "받기 전에는 말하지 않는다"
+    s.held += VOICE; s.heard = "컬러링 가사"; picked(s, 0)
+    assert played(s) == 0 and not s.held and not s.heard, "폰을 귀에 댈 틈"
+    s.picked_at -= live.HELLO_DELAY; s._pickup()
+    assert played(s) == len(s.hello[0]) and not s.call.human
+    s._pickup(); assert played(s) == 0
+
+
+def test_repeats_hello_three_times_then_hangs_up():
+    s = mobile(); picked(s, 1); out = []
+    for gap in (None, 1, 3.1, 1, 3.1, 3.1):        # 직전 "여보세요?" 뒤로 지난 시간
+        if gap: s.hello_at = time.time() - gap
+        s._pickup(); out.append(played(s))
+    assert out == [len(s.hello[0]), 0, len(s.hello[1]), 0, len(s.hello[2]), 0] and not s.ends, out
+    s.picked_at = time.time() - live.NO_ANSWER_SEC; s._pickup()
+    assert s.ends == ["failed"]
+
+
+def test_noise_without_words_does_not_count_as_answer():
+    s = mobile(); picked(s, 4); s.hellos, s.hello_at = 1, time.time() - 3.1; s.last_voice = time.time() - 0.2
+    s._pickup(); s._utterance(); assert played(s) == 0 and not s.call.human, "소리가 나면 말인지 잠깐 기다린다"
+    s.hello_at -= live.SOUND_GRACE; s._pickup()
+    assert played(s) == len(s.hello[1]), "말이 아니었으면 계속 부른다"
+    s.picked_at = time.time() - live.NO_ANSWER_SEC - live.SOUND_GRACE * 2 - 0.1; s.last_voice = time.time(); s._pickup()
+    assert s.ends == ["failed"], "잡음이 계속 나도 끊는다"
+
+
+def test_words_stop_hello_and_start_conversation():
+    s = mobile(); picked(s, 4); s.hellos, s.hello_at = 1, time.time() - 3.1; s.call.convo.append("AI말함: 여보세요?")
+    s.heard = "네"; s.heard_at = time.time() - 0.2; s._pickup()
+    assert played(s) == 0
+    s._utterance(); assert s.call.human
+    s.picked_at -= 20; s._pickup(); assert not s.ends
+
+
+def test_nudges_once_if_ai_stays_silent_after_answer():
+    s = mobile(); picked(s, 9); s.call.a = type("A", (), {"task": "몇 시에 자는지 묻는다"}); s.call.human = True
+    s.last_voice = time.time(); assert s._pickup() is None
+    s.last_voice = time.time() - live.NUDGE_SEC - 0.1
+    assert "몇 시에 자는지" in s._pickup() and s._pickup() is None
+
+
+def test_voicemail_after_pickup_ends_call():
+    s = mobile(); picked(s, 4); s.call.convo.append("AI말함: 여보세요?")
+    s.heard = "고객이 전화를 받지 않아 음성사서함으로 연결됩니다"; s.last_voice = s.heard_at = 0.0; s._utterance()
+    assert s.ends == ["failed"]
+
+
+def test_ringback_is_not_a_person():
+    s = mobile(); acts = []; s.call.act = acts.append; s.call.on_final = acts.append
+    s.heard = "사랑해요"; s.last_voice = s.heard_at = 0.0; s._utterance()
+    assert acts == []
+    for said in ("여보세요", "네", "네 누구세요"):      # 연결 신호를 놓쳤을 때의 대비
+        acts.clear(); s.call.convo.clear(); s.heard = said; s.last_voice = s.heard_at = 0.0; s._utterance()
+        assert acts == [{"action": "human"}], said
+
+
+def test_voicemail_before_pickup_ends_call():
+    s = mobile(); ends = []; s.call.end = lambda o, m: ends.append(o)
+    s.heard = "전원이 꺼져 있어 음성사서함으로 연결됩니다"; s.last_voice = s.heard_at = 0.0; s._utterance()
+    assert ends == ["failed"]
 
 
 def test_fast_human_pickup():

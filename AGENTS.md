@@ -39,6 +39,7 @@ Where things live:
 | `voice` | `live:gpt-live-1:voice_new` | Realtime voice model and voice. `voice_new` creates a voice from `voice_prompt` on first use |
 | `voice_prompt` | Korean male voice description | Voice description for the custom voice |
 | `llm` | `openai:gpt-6-luna` | Judge model that handles phone menus and decides when a call is done |
+| `introduce` | `true` | Open with "I'm an AI calling on behalf of …". `false` goes straight to the point; asked, the AI still says what it is. Check local AI-voice disclosure rules before turning it off (`aicall config --introduce off`) |
 | `monitor` | `false` | Play call audio (both sides) on the Mac speakers. Off = transcript only |
 | `record` | `false` | Keep a stereo `.m4a` per call |
 | `stt`, `tts` | `deepgram`, `say:Yuna` | Only used by the older `--brain external` path, not by normal calls |
@@ -55,7 +56,11 @@ If the user still wants another provider, these are the seams:
 - **Phone-menu judge** — `agent.py`, `Call.decide` and `openai()`: an OpenAI-compatible chat-completions call with tool calling. Any compatible endpoint works by changing `openai()`'s host.
 - **Legacy STT/TTS** — `arsear.swift` (Deepgram streaming) and `Call.say` in `agent.py` (`say:` macOS voices or `openai:` TTS).
 
-Run `python3 tests/test_live_gate.py` and `python3 tests/test_offline.py` after any change.
+Run `python3 tests/test_live_gate.py`, `tests/test_koread.py` and `tests/test_offline.py` after any change.
+
+## Reading numbers aloud
+
+`koread.read()` turns digits in the task into the words a Korean speaker would say (`19시` → 저녁 일곱 시, `2~3명` → 두세 명, `35,000원` → 삼만 오천 원). Add a failing example to `tests/test_koread.py` before changing a rule.
 
 ## Language
 
