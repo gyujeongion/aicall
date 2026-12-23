@@ -32,9 +32,22 @@ aicall call Mom "..." --follow         # a Contacts name works too
 aicall contacts mom                    # look up numbers by name
 aicall events --since 0 --wait 10     # live JSON events
 aicall press 1   ·   aicall say "..."   ·   aicall end success "summary"
+aicall call +6621234567 "Ask how late they are open today." --follow   # overseas: English or Thai
 ```
 
-`mcp_server.py` exposes the same as MCP tools (`call_start`, `call_events`, `call_press`, `call_say`, `call_end`, `call_status`), so Claude Code, Codex and other agents can place and steer calls. Numbers are accepted in any format: `01012345678`, `010 1234 5678`, `+82-10-1234-5678`.
+**Call language** follows the number: Korean for domestic numbers, Thai for +66, English for other countries. Override it with `--lang ko|en|th`. You can write the task in any language.
+
+**When the other side asks something the AI doesn't know**, it says "one moment" and looks it up: first your `--brief` notes, then web search, then the agent that placed the call (or the question box in the app). With no answer in 35 seconds, it says you will call back.
+
+```bash
+aicall call 0212345678 "Book a table for 2 on Saturday at 7pm." --brief "8pm also works. Window seat preferred" --until-question
+aicall answer "Yes, 8:30 works too" --id 123456   # exit code 3 means a question is waiting; reply with its id
+aicall follow --until-question                    # keep watching
+```
+
+The AI may say anything in the brief out loud, so leave out things like your maximum budget.
+
+`mcp_server.py` exposes the same as MCP tools (`call_start`, `call_events`, `call_press`, `call_say`, `call_end`, `call_status`, `call_answer`, `call_resume`), so Claude Code, Codex and other agents can place and steer calls. Numbers are accepted in any format: `01012345678`, `010 1234 5678`, `+82-10-1234-5678`.
 
 ## How it works
 
@@ -57,7 +70,7 @@ Calls with people use **GPT-Live**, a realtime speech-to-speech model: it hears,
 
 - The AI says up front that it is an AI calling on your behalf. You can turn that off with `aicall config --introduce off`; asked who or what it is, it still answers truthfully.
 - On mobile numbers the AI says "여보세요?" (hello?) the moment the call is picked up, and hangs up after 10 seconds of silence. This needs a Mac admin account; otherwise it waits for the other person to speak first.
-- It only ever shares your name and number. Resident ID, birth date, card or account numbers and passwords are never spoken or typed — it notifies you to enter them yourself.
+- It only shares your name, your number, and what you wrote in the task or brief. Resident ID, birth date, card or account numbers and passwords are never spoken or typed — it notifies you to enter them yourself, and stops listening and recording while you do.
 - No payments, deposits or contract commitments; anything off-script ends as `needs_user` with a summary.
 - Calls go out on your own line only. No caller-ID spoofing.
 - Voicemail, phone-off and busy announcements end the call without speaking.
@@ -72,6 +85,12 @@ You are responsible for the laws where you call from and to — AI-voice disclos
 - An OpenAI API key
 
 Prompts, the app UI and the Phone-app automation are Korean today; the voice engine itself is language-agnostic (see [AGENTS.md](AGENTS.md)).
+
+## Known limits
+
+- International calls are billed by your carrier.
+- The instant opening line, mid-call lookup and pause-while-you-type have only been tested with synthetic voices, not on real calls. The instant opening is off by default; turn it on with `aicall config --opener on`. Calls end after 5 minutes.
+- Call audio and transcripts are sent to OpenAI (the older `--brain external` path also uses Deepgram). Mid-call lookup runs web searches with terms based on the question.
 
 ## Tests
 

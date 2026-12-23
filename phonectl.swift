@@ -94,8 +94,11 @@ case "state":
 
 case "dial":
     guard a.count > 2 else { fail("번호 필요", 2) }
-    let want = a[2].filter { "0123456789*#".contains($0) }
-    guard !want.isEmpty else { fail("번호가 비었음", 2) }
+    let trimmed = a[2].trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasPlus = trimmed.hasPrefix("+")
+    let rawChars = trimmed.filter { "0123456789*#".contains($0) }
+    let want = (hasPlus ? "+" : "") + rawChars
+    guard !rawChars.isEmpty else { fail("번호가 비었음", 2) }
     openPhone()
     func field() -> Node? { collect(PHONE).first { $0.ident == "PhoneNumberLabel" } }
     if field() == nil {
@@ -103,21 +106,32 @@ case "dial":
         _ = press(kp)
         guard waitFor(5, { field() }) != nil else { fail("키패드 화면 안 열림", 3) }
     }
-    // 남은 입력 지우기 (지우기 버튼 이름은 환경마다 다를 수 있어 후보로 찾는다)
+    func digits() -> String { (field()?.value ?? "").filter { "+0123456789*#".contains($0) } }
+    // 남은 입력 지우기 (AXValue 직접 비우기 먼저 시도, 안 되면 지우기 버튼으로)
+    if let f = field(), !digits().isEmpty {
+        _ = AXUIElementSetAttributeValue(f.el, "AXValue" as CFString, "" as CFTypeRef)
+        Thread.sleep(forTimeInterval: 0.1)
+    }
     var guardN = 0
-    while let f = field(), !f.value.filter({ "0123456789*#".contains($0) }).isEmpty, guardN < 30 {
+    while let f = field(), !digits().isEmpty, guardN < 30 {
         guard let del = findButton(PHONE, { ["삭제", "지우기", "Delete", "delete", "뒤로 지우기"].contains(label($0)) }) else { fail("입력창이 비어 있지 않고 지우기 버튼도 못 찾음: \(f.value)", 5) }
         _ = press(del); guardN += 1; Thread.sleep(forTimeInterval: 0.08)
     }
-    func digits() -> String { (field()?.value ?? "").filter { "0123456789*#".contains($0) } }
     Thread.sleep(forTimeInterval: 0.5)                           // 키패드 화면 전환이 끝나기를 기다린다 (첫 키가 씹히는 것 방지)
-    for k in want {
-        let before = digits().count
-        var tries = 0
-        while digits().count == before && tries < 3 {            // 키가 입력창에 반영될 때까지 확인하며 누른다
-            guard let b = waitFor(3, { findButton(PHONE) { keyNames(k).contains(label($0)) && $0.role == "AXButton" } }) else { fail("키 \(k) 못 찾음", 4) }
-            guard press(b) else { fail("키 \(k) 누르기 실패", 4) }
-            _ = waitFor(1.0, { digits().count > before ? true : nil }); tries += 1
+    if hasPlus {
+        // 국제번호(+66, +1 등)는 PhoneNumberLabel AXValue로 직접 입력한다 (키패드 버튼에 + 단독 키가 없다)
+        guard let f = field() else { fail("번호 입력창 없음", 3) }
+        _ = AXUIElementSetAttributeValue(f.el, "AXValue" as CFString, want as CFTypeRef)
+        _ = waitFor(1.5, { digits() == want ? true : nil })
+    } else {
+        for k in want {
+            let before = digits().count
+            var tries = 0
+            while digits().count == before && tries < 3 {            // 키가 입력창에 반영될 때까지 확인하며 누른다
+                guard let b = waitFor(3, { findButton(PHONE) { keyNames(k).contains(label($0)) && $0.role == "AXButton" } }) else { fail("키 \(k) 못 찾음", 4) }
+                guard press(b) else { fail("키 \(k) 누르기 실패", 4) }
+                _ = waitFor(1.0, { digits().count > before ? true : nil }); tries += 1
+            }
         }
     }
     let got = digits()
@@ -128,7 +142,7 @@ case "dial":
 
 case "dtmf":
     guard a.count > 2 else { fail("키 필요", 2) }
-    var opened = false
+    var opened = false, sent = 0
     for k in a[2] where "0123456789*#".contains(k) {
         var b = findButton(NC) { isKey($0, k) }
         if b == nil && !opened {                                 // 통화 중 키패드가 아직 안 열렸다 → 한 번 연다
@@ -136,15 +150,16 @@ case "dtmf":
             b = waitFor(2, { findButton(NC) { isKey($0, k) } })
         }
         guard let btn = b else {
-            fputs("--- 알림 센터 AX ---\n", stderr); dump(NC); fail("통화 중 키 \(k) 버튼 못 찾음", 4)
+            fputs("--- 알림 센터 AX ---\n", stderr); dump(NC); fail("통화 중 키 \(k) 버튼 못 찾음 입력됨=\(sent)", 4)
         }
-        guard press(btn) else { fail("키 \(k) 누르기 실패", 4) }
+        guard press(btn) else { fail("키 \(k) 누르기 실패 입력됨=\(sent)", 4) }
+        sent += 1
         Thread.sleep(forTimeInterval: 0.12)
     }
     print("OK dtmf \(a[2])")
 
 case "hangup":
-    if let e = findButton(NC, { END.contains(label($0)) }) { print(press(e) ? "OK hangup" : "FAIL"); }
+    if let e = findButton(NC, { END.contains(label($0)) }) { guard press(e) else { fail("종료 누르기 실패", 4) }; print("OK hangup") }
     else { fputs("--- 알림 센터 AX ---\n", stderr); dump(NC); fail("종료 버튼 못 찾음", 4) }
 
 case "mic", "out":          // 전화 앱 오디오 메뉴에서 장치 선택: phonectl mic "BlackHole 16ch" / phonectl mic "시스템 설정값 사용"

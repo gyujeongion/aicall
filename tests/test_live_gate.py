@@ -164,7 +164,7 @@ def test_words_stop_hello_and_start_conversation():
 def test_nudges_once_if_ai_stays_silent_after_answer():
     s = mobile(); picked(s, 9); s.call.a = type("A", (), {"task": "몇 시에 자는지 묻는다"}); s.call.human = True
     s.last_voice = time.time(); assert s._pickup() is None
-    s.last_voice = time.time() - live.NUDGE_SEC - 0.1
+    s.last_voice = s.human_at = time.time() - live.NUDGE_SEC - 0.1
     assert "몇 시에 자는지" in s._pickup() and s._pickup() is None
 
 
@@ -251,6 +251,150 @@ def test_hangup_silences_queued_voice():
         s._play(VOICE)
     s._silence(); s._play(VOICE)
     assert played(s) == 0
+
+
+def test_looks_human_english():
+    for x in ("Hello?", "Sawasdee ka, Sorn restaurant speaking, how may I help you?", "Good evening, reception.", "Hi there", "Yes?"):
+        assert live.looks_human(x, "en"), x
+    for x in ("For English, press 2", "Thank you for calling, press 1 for reservations", "Please hold while we connect you", "The number you have dialed is not available at the moment"):
+        assert not live.looks_human(x, "en"), x
+
+
+def test_unanswered_english():
+    for x in ("The number you have dialed is not available at the moment", "Please leave a message after the beep", "The subscriber you have dialed is currently switched off", "You have reached voicemail"):
+        c = Call("021234567"); c.lang = "en"
+        s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+        ended = []
+        c.end = lambda o, m, e=ended: e.append(o)
+        s.heard = x; s.last_voice = 0.0; s.heard_at = 0.0; s._utterance()
+        assert ended == ["failed"], x
+    for x in ("Hello, how can I help you?", "One moment please"):
+        assert not live.unanswered(x, "en"), x
+
+
+def test_english_keypad_cue_switches_to_ars():
+    c = Call("021234567"); c.lang = "en"; c.human = True
+    got = []
+    c.on_final = got.append; c.decider = lambda: None
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.heard = "For English, please press 2"; s.last_voice = 0.0; s._recheck(time.time(), s.heard)
+    assert not c.human and c.ars and got == ["For English, please press 2"]
+
+
+def test_english_nudge_keeps_english_numbers():
+    c = Call("0812345678"); c.lang = "en"; c.human = True
+    c.a = type("A", (), {"task": "Book a table for 2 at 7 PM"})()
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.human_at = time.time() - live.NUDGE_SEC - 0.1; s.last_voice = s.human_at
+    nudge = s._pickup()
+    assert nudge and "Hello," in nudge and "7 PM" in nudge and "일곱" not in nudge
+    assert s._pickup() is None
+
+
+def test_ivr_to_human_switch_queues_immediate_english_order():
+    c = Call("021234567"); c.lang = "en"; c.human = True; c.ars = False
+    c.a = type("A", (), {"task": "Book a massage at 5 PM"})()
+    c.convo = ["상대: For English, press 2", "AI누름: 2", "상대: Hello, reception speaking"]
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.on_human_switch(was_ars=True)
+    assert s._pickup() is None, "직후에는 중복 발화를 피한다"
+    s.human_at = time.time() - 1.6; s.last_voice = s.human_at
+    order = s._pickup()
+    assert order and "automated menu has ended" in order and "Hello, reception speaking" in order and "5 PM" in order
+    assert s._pickup() is None
+
+
+def test_ars_switches_immediately_on_human_greeting():
+    c = Call("021234567"); c.lang = "en"; c.ars = True
+    c.convo = ["상대: For English, press 2", "AI누름: 2"]
+    acts = []; c.act = acts.append
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.heard = "Hello, Bangkok Oasis Spa reception, how may I help you?"; s.last_voice = 0.0; s.heard_at = 0.0
+    s._utterance()
+    assert acts == [{"action": "human"}]
+    assert not live.looks_human("Hello, thank you for calling Bangkok Spa", "en")
+    assert not live.looks_human("Hello, welcome to Bangkok Spa", "en")
+
+
+def test_looks_human_thai():
+    for x in ("สวัสดีค่ะ ร้านอาหารศรณ์รับสายค่ะ", "ฮัลโหลครับ", "สวัสดีครับ", "ครับ", "Hello, reception"):
+        assert live.looks_human(x, "th"), x
+    for x in ("ยินดีต้อนรับสู่โรงแรม สำหรับภาษาไทย กด 1", "กรุณากด 2 เพื่อติดต่อเจ้าหน้าที่", "หมายเลขที่ท่านเรียกไม่สามารถติดต่อได้ในขณะนี้", "กรุณาถือสายรอสักครู่"):
+        assert not live.looks_human(x, "th"), x
+
+
+def test_unanswered_thai():
+    for x in (
+        "ไม่สามารถติดต่อเลขหมายที่ท่านเรียกได้ในขณะนี้",
+        "เลขหมายที่ท่านเรียกยังไม่เปิดให้บริการ",
+        "ขออภัย หมายเลขปลายทางปิดเครื่อง กรุณาฝากข้อความเสียงหลังเสียงสัญญาณ",
+        "เลขหมายที่ท่านเรียกไม่ว่าง กรุณาติดต่อใหม่ภายหลัง",
+        "The number you have dialed is not available at the moment",
+    ):
+        c = Call("021234567"); c.lang = "th"
+        s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+        ended = []
+        c.end = lambda o, m, e=ended: e.append(o)
+        s.heard = x; s.last_voice = 0.0; s.heard_at = 0.0; s._utterance()
+        assert ended == ["failed"], x
+    for x in ("สวัสดีค่ะ ให้ช่วยอะไรคะ", "รอสักครู่นะคะ"):
+        assert not live.unanswered(x, "th"), x
+
+
+def test_thai_keypad_cue_switches_to_ars():
+    c = Call("021234567"); c.lang = "th"; c.human = True
+    got = []
+    c.on_final = got.append; c.decider = lambda: None
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.heard = "สำหรับภาษาไทย กรุณากด 1"; s.last_voice = 0.0; s._recheck(time.time(), s.heard)
+    assert not c.human and c.ars and got == ["สำหรับภาษาไทย กรุณากด 1"]
+
+
+def test_thai_nudge_and_ivr_switch():
+    c = Call("021234567"); c.lang = "th"; c.human = True; c.ars = False
+    c.a = type("A", (), {"task": "오늘 저녁 7시 2명 예약"})()
+    c.convo = ["상대: สำหรับภาษาไทย กด 1", "AI누름: 1", "상대: สวัสดีค่ะ รับสายค่ะ"]
+    s = live.Session(c, "", "m", "v", "b", [], {}, [], False, None); s.gate = True
+    s.on_human_switch(was_ars=True)
+    assert s._pickup() is None
+    s.human_at = time.time() - 1.6; s.last_voice = s.human_at
+    order = s._pickup()
+    assert order and "สวัสดีครับ" in order and "สวัสดีค่ะ รับสายค่ะ" in order and "오늘 저녁 7시 2명 예약" in order
+    assert s._pickup() is None
+
+
+def test_deferred_judge_rearms_ai_pending():
+    s = session(); ended = []
+    s.call.end = lambda o, m: ended.append(o); s.call.a = type("A", (), {"task": "t"})()
+    def llm(path, body):
+        s.heard_at = time.time() + 0.01
+        return {"choices": [{"message": {"tool_calls": [{"function": {"name": "end_call", "arguments": '{"outcome":"success","summary":"x"}'}}]}}]}
+    s.llm = llm; s.ai_pending = False
+    s._judge()
+    assert ended == [] and s.ai_pending, "상대 마지막 말로 보류됐으면 재판정이 다시 돌 수 있어야 한다"
+
+
+def test_failed_judge_is_retried():
+    s = session(); s.call.a = type("A", (), {"task": "t"})()
+    def boom(*a): raise OSError("끊김")
+    s.llm = boom; s._judge()
+    assert s.ai_pending and not s.judging
+    s.judge_fails = 3; s.ai_pending = False; s._judge()
+    assert not s.ai_pending, "계속 실패하면 무한히 반복하지 않는다"
+
+
+def test_person_saying_unavailable_is_not_voicemail():
+    assert not live.unanswered("Sorry, that slot is currently unavailable", "en")
+    assert live.unanswered("The person you are calling is currently unavailable", "en")
+
+
+def test_unfinished_purpose_is_followed_up():
+    s = session(); s.call.human = True; s.call.a = type("A", (), {"task": "t"})()
+    s.llm = lambda *a: {"choices": [{"message": {"tool_calls": [{"function": {"name": "continue_call", "arguments": '{"ask_next":"대기 시간"}'}}]}}]}
+    s._judge()
+    assert "대기 시간" in s._follow() and s._follow() is None
+    s._judge(); s.heard_at = time.time() + 1
+    assert s._follow() is None and not s.ask_next, "상대가 그사이 말했으면 끼어들지 않는다"
 
 
 if __name__ == "__main__":

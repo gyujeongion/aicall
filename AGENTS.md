@@ -31,6 +31,12 @@ Where things live:
 
 `aicall call <name> "<task>"` and `aicall contacts <name>` search the Mac's Contacts through the app (only the app holds the Contacts permission). A call goes ahead only when the name narrows to one number — for one person with several numbers, their single mobile number. Otherwise it returns the candidates; pick one and call by number. Contact names stay on the Mac; they are not sent to the voice model.
 
+## Answering questions mid-call
+
+Place calls with `--until-question` (or MCP `call_start` + `call_events`). When the AI needs something it cannot find in the task, `--brief` or on the web, a `답필요` ("answer needed") event arrives with a question id and the CLI exits with code 3. The other person is waiting, so reply within 35 seconds: `aicall answer "<one sentence>" --id <id>` (MCP `call_answer`), then `aicall follow --until-question` again. If only the user can decide, ask them or answer that you will check and call back; never guess. Put likely answers in `--brief` up front, but only things the other side may hear.
+
+After a `넘겨받기` (handoff) event the AI has stopped listening so the user can type private data. Run `aicall resume` (MCP `call_resume`) only when the user says they are done.
+
 ## Settings (`config.json`)
 
 | Key | Default | Meaning |
@@ -40,6 +46,9 @@ Where things live:
 | `voice_prompt` | Korean male voice description | Voice description for the custom voice |
 | `llm` | `openai:gpt-6-luna` | Judge model that handles phone menus and decides when a call is done |
 | `introduce` | `true` | Open with "I'm an AI calling on behalf of …". `false` goes straight to the point; asked, the AI still says what it is. Check local AI-voice disclosure rules before turning it off (`aicall config --introduce off`) |
+| `opener` | `false` | Experimental. `true` records the first sentence while the phone is ringing and plays it about 0.3 s after the other side stops talking, instead of about 1.3 s. Not yet checked on real calls (`aicall config --opener on`) |
+| `max_minutes` | `5` | Call limit, 1-30 (`aicall config --max-minutes`) |
+| `voice_en`, `voice_th`, `owner_name_en`, `owner_phone_en`, … | — | Per-language voice, name and callback number |
 | `monitor` | `false` | Play call audio (both sides) on the Mac speakers. Off = transcript only |
 | `record` | `false` | Keep a stereo `.m4a` per call |
 | `stt`, `tts` | `deepgram`, `say:Yuna` | Only used by the older `--brain external` path, not by normal calls |
@@ -64,7 +73,7 @@ Run `python3 tests/test_live_gate.py`, `tests/test_koread.py` and `tests/test_of
 
 ## Language
 
-Prompts are Korean: `SYSTEM` and `HYBRID` in `agent.py`, `INSTRUCTIONS` in `live.py`. The person/menu keyword lists (`ARS_WORDS`, `UNANSWERED`, `KEYPAD_CUE`, `NOT_PERSON`) are at the top of `live.py`. Translate both together, and add phone-menu transcripts in the new language to `tests/test_offline.py`.
+Korean, English and Thai are supported; `lang_for()` in `agent.py` (and `langFor` in the app) picks one from the number. The Korean prompts are the reference: `SYSTEM` and `HYBRID` in `agent.py`, `INSTRUCTIONS` in `live.py`. The person/menu keyword lists (`ARS_WORDS`, `UNANSWERED`, `KEYPAD_CUE`, `NOT_PERSON`) are at the top of `live.py`. Translate both together, and add phone-menu transcripts in the new language to `tests/test_offline.py`.
 
 ## Rules the code enforces — keep them
 

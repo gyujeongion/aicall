@@ -34,15 +34,21 @@ let defaultTask: [Mode: String] = [
 ]
 let systemMic = "시스템 기본"
 
-// 어떻게 입력하든 국내 번호 숫자로: +82 10 …, 82-10-…, (010) … → 010… (aicall norm_phone과 같은 규칙)
+// 어떻게 입력하든 정규화: 한국(+82·82…)은 0…, 그 밖의 +국제번호(+66·+1 등)는 +와 숫자를 유지한다 (aicall norm_phone과 같은 규칙)
 func digitsOnly(_ s: String) -> String {
-    var d = s.filter(\.isNumber)
-    if d.hasPrefix("82"), d.count >= 10 { d = "0" + String(d.dropFirst(2).drop(while: { $0 == "0" })) }
-    return d
+    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plus = trimmed.hasPrefix("+")
+    let d = trimmed.filter(\.isNumber)
+    if d.hasPrefix("82"), d.count >= 10 { return "0" + String(d.dropFirst(2).drop(while: { $0 == "0" })) }
+    return (plus && !d.isEmpty) ? ("+" + d) : d
 }
+
+// 번호로 정하는 통화 언어 (agent.py lang_for와 같은 규칙)
+func langFor(_ d: String) -> String { d.hasPrefix("+66") ? "th" : d.hasPrefix("+") ? "en" : "ko" }
 
 // 입력한 숫자를 전화번호 모양으로 묶는다. 걸기 전에 번호를 눈으로 확인하게
 func formatPhone(_ d: String) -> String {
+    if d.hasPrefix("+") { return d }
     if d.count == 8, d.first == "1" { return "\(d.prefix(4))-\(d.suffix(4))" }
     let a = d.hasPrefix("02") ? 2 : 3
     guard d.count > a else { return d }
@@ -96,7 +102,7 @@ enum Book {
 
 // 디자인 토큰. 강조색은 통화 약속 색(걸기 초록·끊기 빨강)과 넘겨받기 주황뿐. 글꼴은 시스템 한 벌, 숫자만 고정폭 숫자
 // 최근 통화: 기록 파일(calls/*.md)의 번호·용건·결과. 같은 번호·용건은 한 번만, 화면 점검용 재생은 뺀다
-struct Past { let number: String; let task: String; let outcome: String }
+struct Past { let number: String; let task: String; let outcome: String; let lang: String }
 func recentCalls(_ n: Int) -> [Past] {
     let dir = support.appendingPathComponent("calls")
     let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".md") }.sorted(by: >)
@@ -108,7 +114,7 @@ func recentCalls(_ n: Int) -> [Past] {
         guard parts.count > 1, parts[1].hasPrefix("용건: ") else { continue }
         let task = String(parts[1].dropFirst(4))
         let end = s.split(separator: "\n").last { $0.hasPrefix("결과: ") }.map { String($0.dropFirst(4).prefix { $0 != " " }) } ?? ""
-        if !out.contains(where: { $0.number == num && $0.task == task }) { out.append(Past(number: num, task: task, outcome: end)) }
+        if !out.contains(where: { $0.number == num && $0.task == task }) { out.append(Past(number: num, task: task, outcome: end, lang: parts[0].contains(" [TH]") ? "th" : parts[0].contains(" [EN]") ? "en" : langFor(num))) }
     }
     return out
 }
@@ -238,6 +244,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     let micPop = NSPopUpButton()
     let handoff = NSButton(checkboxWithTitle: "민감한 개인정보를 물으면 나에게 알림", target: nil, action: nil)
     let monitor = NSButton(checkboxWithTitle: "통화 소리를 내 스피커로 듣기 (끄면 받아쓰기만)", target: nil, action: nil)
+    let langCodes = ["ko", "en", "th"]
+    let langSeg = NSSegmentedControl(labels: ["한국어", "English", "ไทย"], trackingMode: .selectOne, target: nil, action: nil)
+    var langHint = "ko"                             // 번호로 마지막에 정한 언어. 번호의 나라가 바뀔 때만 다시 고른다 (직접 고른 언어는 지킨다)
     let opts = NSStackView()
     // 가운데: 단계마다 하나만 보인다
     let hint = label("", 12, Pal.faint, wrap: true)
@@ -247,6 +256,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     let ringNote = label("받으면 첫마디로 자동 안내인지 사람인지 가려요", 11, Pal.faint)
     let banner = NSView()
     let bannerTitle = label("", 13, Pal.text, .semibold, wrap: true)
+    let askBox = NSView()                           // 통화 중 AI가 모르는 것을 물어 온 띠
+    let askTitle = label("", 13, Pal.text, .semibold, wrap: true)
+    let askField = NSTextField(string: "")
+    var askID = 0
+    var briefNext: String?                          // CLI·MCP가 준 준비 자료 (통화 중 찾아보기용)
     let list = NSStackView()
     let chatScroll = NSScrollView()
     let result = NSStackView()
@@ -270,6 +284,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     var externalNext = false                        // CLI가 --brain external로 요청한 통화
     var requestedSpeakNext = false
     var requestIDNext: String?
+    var ownerNameNext: String?
+    var ownerPhoneNext: String?
     var logPath: String?
     var replayNext: String?                         // 화면 점검용: 저장된 안내를 전화 없이 재생
     var ended = false
@@ -366,17 +382,35 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         handoff.state = .on
         monitor.state = (readConfig()["monitor"] as? Bool ?? false) ? .on : .off
         monitor.target = self; monitor.action = #selector(saveMonitor)
-        opts.setViews([handoff, monitor], in: .leading); opts.orientation = .vertical; opts.alignment = .leading; opts.spacing = 4
+        langSeg.selectedSegment = 0; langSeg.controlSize = .small
+        let langRow = NSStackView(views: [label("통화 언어", 12, Pal.sub), NSView(), langSeg])
+        langRow.alignment = .centerY
+        opts.setViews([handoff, monitor, langRow], in: .leading); opts.orientation = .vertical; opts.alignment = .leading; opts.spacing = 4
+        langRow.widthAnchor.constraint(equalTo: opts.widthAnchor).isActive = true
 
         // 넘겨받기 띠
+        let resumeBtn = NSButton(title: "입력 끝 · AI 이어가기", target: self, action: #selector(resumeAI)); resumeBtn.bezelStyle = .rounded; resumeBtn.controlSize = .small
         banner.wantsLayer = true; banner.layer?.backgroundColor = Pal.warnBg.cgColor; banner.layer?.cornerRadius = 10
         banner.layer?.borderWidth = 1; banner.layer?.borderColor = Pal.orange.withAlphaComponent(0.35).cgColor
-        let bannerText = label("AI는 이 정보를 누르지 않아요. 아이폰 통화 화면의 키패드로 직접 눌러 주세요.", 12, Pal.orange.blended(withFraction: 0.45, of: .white)!, wrap: true)
-        let bannerStack = NSStackView(views: [bannerTitle, bannerText]); bannerStack.orientation = .vertical; bannerStack.alignment = .leading; bannerStack.spacing = 3
+        let bannerText = label("아이폰 통화 화면의 키패드로 직접 눌러 주세요. 그동안 AI는 듣지도 기록하지도 않아요. 다 넣었으면 '입력 끝'.", 12, Pal.orange.blended(withFraction: 0.45, of: .white)!, wrap: true)
+        let bannerStack = NSStackView(views: [bannerTitle, bannerText, resumeBtn]); bannerStack.orientation = .vertical; bannerStack.alignment = .leading; bannerStack.spacing = 3
         bannerStack.translatesAutoresizingMaskIntoConstraints = false; banner.addSubview(bannerStack)
         NSLayoutConstraint.activate([bannerStack.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 12), bannerStack.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -12),
                                      bannerStack.topAnchor.constraint(equalTo: banner.topAnchor, constant: 9), bannerStack.bottomAnchor.constraint(equalTo: banner.bottomAnchor, constant: -9)])
         bannerTitle.preferredMaxLayoutWidth = 320; bannerText.preferredMaxLayoutWidth = 320
+
+        // 질문 띠: 답을 적으면 AI가 상대에게 바로 말한다
+        askBox.wantsLayer = true; askBox.layer?.backgroundColor = Pal.surface.cgColor; askBox.layer?.cornerRadius = 10
+        askField.placeholderString = "상대에게 전할 답"; askField.font = .systemFont(ofSize: 13)
+        askField.target = self; askField.action = #selector(sendAnswer); askField.cell?.sendsActionOnEndEditing = false
+        let askBtn = NSButton(title: "답 보내기", target: self, action: #selector(sendAnswer)); askBtn.bezelStyle = .rounded; askBtn.controlSize = .small
+        let askRow = NSStackView(views: [askField, askBtn]); askRow.orientation = .horizontal; askRow.spacing = 6
+        let askStack = NSStackView(views: [askTitle, askRow]); askStack.orientation = .vertical; askStack.alignment = .leading; askStack.spacing = 6
+        askStack.translatesAutoresizingMaskIntoConstraints = false; askBox.addSubview(askStack); askBox.isHidden = true
+        NSLayoutConstraint.activate([askStack.leadingAnchor.constraint(equalTo: askBox.leadingAnchor, constant: 12), askStack.trailingAnchor.constraint(equalTo: askBox.trailingAnchor, constant: -12),
+                                     askStack.topAnchor.constraint(equalTo: askBox.topAnchor, constant: 9), askStack.bottomAnchor.constraint(equalTo: askBox.bottomAnchor, constant: -9),
+                                     askRow.widthAnchor.constraint(equalTo: askStack.widthAnchor)])
+        askTitle.preferredMaxLayoutWidth = 320
 
         // 대화 말풍선 목록
         list.orientation = .vertical; list.alignment = .leading; list.spacing = 6
@@ -430,7 +464,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         permRow.setViews([permText, permBtn], in: .leading)
         permRow.isHidden = AXIsProcessTrusted()
 
-        let stack = NSStackView(views: [permRow, number, suggest, practiceTitle, statusRow, taskBox, taskLineBox, micRow, opts, banner, middle, keys])
+        let stack = NSStackView(views: [permRow, number, suggest, practiceTitle, statusRow, taskBox, taskLineBox, micRow, opts, banner, askBox, middle, keys])
         stack.orientation = .vertical; stack.alignment = .centerX; stack.spacing = 12
         stack.setCustomSpacing(2, after: number); stack.setCustomSpacing(2, after: practiceTitle); stack.setCustomSpacing(16, after: statusRow)
         stack.setCustomSpacing(8, after: taskBox); stack.setCustomSpacing(10, after: middle)
@@ -441,7 +475,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: v.leadingAnchor), stack.trailingAnchor.constraint(equalTo: v.trailingAnchor),
             stack.topAnchor.constraint(equalTo: v.topAnchor), stack.bottomAnchor.constraint(equalTo: v.bottomAnchor),
-            full(number), full(taskBox), full(taskLineBox), full(micRow), full(opts), full(banner), full(middle),
+            full(number), full(taskBox), full(taskLineBox), full(micRow), full(opts), full(banner), full(askBox), full(middle),
             middle.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
         self.taskLineBox = taskLineBox
@@ -450,6 +484,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         applyMode(.call, resetTask: true)
 
         try? FileManager.default.createDirectory(at: reqDir, withIntermediateDirectories: true)
+        recover("mic")
         Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in self.pollRequests() }
         win.makeKeyAndOrderFront(nil)
         win.makeFirstResponder(number)
@@ -495,7 +530,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         micRow.isHidden = !(practice && p == .idle)
         opts.isHidden = practice || p != .idle
         handoff.isHidden = practice
-        if p != .talking { banner.isHidden = true }
+        if p != .talking { banner.isHidden = true; askBox.isHidden = true }
         hint.isHidden = p != .idle
         if p == .idle && !practice { loadRecent() } else { recent.isHidden = true }
         ringBox.isHidden = p != .dialing
@@ -546,11 +581,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             if Book.allowed { showHits(Book.search(number.stringValue)) }
             else { Book.ask { ok in if ok { self.controlTextDidChange(n) } else { self.updateReady() } } }
         } else {
-            number.stringValue = formatPhone(String(digitsOnly(number.stringValue).prefix(13)))
+            let raw = digitsOnly(number.stringValue)
+            number.stringValue = formatPhone(String(raw.prefix(raw.hasPrefix("+") ? 21 : 20)))
             showHits([])
             callee = Book.who(digitsOnly(number.stringValue)).map { "\($0.name) · \($0.label)" }
+            suggestLang()
         }
         updateReady()
+    }
+    func setLang(_ l: String) { langSeg.selectedSegment = langCodes.firstIndex(of: l) ?? 0 }
+    func suggestLang() {
+        let l = langFor(digitsOnly(number.stringValue))
+        if l != langHint { langHint = l; setLang(l) }
     }
     // 엔터: 번호 칸에서는 용건으로 넘어가고(용건이 있으면 건다), 용건 칸에서는 건다. Shift+엔터는 줄바꿈
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
@@ -594,7 +636,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         let p = past[b.tag]
         number.stringValue = formatPhone(p.number); showHits([])
         callee = Book.allowed ? Book.who(p.number).map { "\($0.name) · \($0.label)" } : nil
-        task.string = p.task; updateReady(); win.makeFirstResponder(task)
+        task.string = p.task; langHint = langFor(p.number); setLang(p.lang); updateReady(); win.makeFirstResponder(task)
     }
 
     func showHits(_ h: [Book.Hit]) {
@@ -611,7 +653,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     @objc func pickHit(_ b: NSButton) { pick(hits[b.tag]); win.makeFirstResponder(task) }
     func pick(_ h: Book.Hit) {
         number.stringValue = formatPhone(h.number); callee = "\(h.name) · \(h.label)"
-        showHits([]); updateReady()
+        showHits([]); suggestLang(); updateReady()
     }
 
     @objc func openLog() { if let p = logPath { NSWorkspace.shared.open(URL(fileURLWithPath: p)) } }
@@ -659,6 +701,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             callee = (j["callee"] as? String) ?? Book.who(digitsOnly(number.stringValue)).map { "\($0.name) · \($0.label)" }
             if let t = j["task"] as? String, !t.isEmpty { task.string = t }
             handoff.state = (j["handoff"] as? Bool ?? true) ? .on : .off
+            langHint = langFor(digitsOnly(number.stringValue))
+            setLang((j["lang"] as? String).flatMap { langCodes.contains($0) ? $0 : nil } ?? langHint)   // auto·없음 = 번호로
+            ownerNameNext = j["owner_name"] as? String
+            ownerPhoneNext = j["owner_phone"] as? String
+            briefNext = j["brief"] as? String
             externalNext = (j["brain"] as? String) == "external"
             requestedSpeakNext = j["speak"] as? Bool ?? false
             requestIDNext = j["request_id"] as? String
@@ -666,7 +713,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             win.makeKeyAndOrderFront(nil)
             updateReady()
             toggleCall()
+            if !(proc?.isRunning ?? false) {               // 걸지 못했다: 요청한 쪽이 25초 기다리지 않게 이유를 알리고, 이 요청의 설정이 다음 전화에 남지 않게 지운다
+                let why = ["error": status.stringValue]
+                try? JSONSerialization.data(withJSONObject: why).write(to: f.deletingPathExtension().appendingPathExtension("reply"), options: .atomic)
+                ownerNameNext = nil; ownerPhoneNext = nil; briefNext = nil; externalNext = false; requestedSpeakNext = false; requestIDNext = nil; replayNext = nil
+            }
         }
+    }
+
+    // 입력 끝: 직접 넣는 동안 멈췄던 AI가 다시 듣는다
+    @objc func resumeAI() {
+        guard port > 0, let u = URL(string: "http://127.0.0.1:\(port)/resume") else { return }
+        var r = URLRequest(url: u); r.httpMethod = "POST"; r.httpBody = Data("{}".utf8)
+        URLSession.shared.dataTask(with: r).resume()
     }
 
     func windowWillClose(_ n: Notification) { }
@@ -688,6 +747,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         }
     }
 
+    // 통화 중 질문에 답한다. 거절되면(이미 끝난 질문·민감한 번호) 이유를 보여 준다
+    @objc func sendAnswer() {
+        let t = askField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, port > 0, let u = URL(string: "http://127.0.0.1:\(port)/answer") else { return }
+        var r = URLRequest(url: u); r.httpMethod = "POST"; r.httpBody = try? JSONSerialization.data(withJSONObject: ["text": t, "id": askID])
+        URLSession.shared.dataTask(with: r) { d, resp, _ in
+            guard let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 else { return }
+            let why = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["error"] as? String ?? "답을 전하지 못했어요"
+            DispatchQueue.main.async { self.sys(why, Pal.red) }
+        }.resume()
+    }
+
     @objc func toggleCall() {
         if let p = proc, p.isRunning { setStatus("끊는 중"); callKey.button.isEnabled = false; p.terminate(); return }
         if phase == .done { showingChat = false; viewChat.title = "대화 보기"; enter(.idle); return }   // 결과 화면의 '다시 걸기' = 입력 화면으로
@@ -699,7 +770,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
                 pick(h)
             }
             num = digitsOnly(number.stringValue)
-            guard num.count >= 3, num.count <= 12 else { setStatus("번호를 확인해 주세요", Pal.red); win.makeFirstResponder(number); return }
+            let count = num.filter(\.isNumber).count
+            guard count >= 3, count <= 15 else { setStatus("번호를 확인해 주세요", Pal.red); win.makeFirstResponder(number); return }
         }
         let goal = task.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !goal.isEmpty else { setStatus("용건을 적어 주세요", Pal.red); win.makeFirstResponder(task); return }
@@ -709,11 +781,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         let p = Process()
         p.executableURL = URL(fileURLWithPath: pythonPath)
         var a = ["\(res)/agent.py", num, goal]
+        a += ["--lang", langCodes.indices.contains(langSeg.selectedSegment) ? langCodes[langSeg.selectedSegment] : "auto"]
+        if let n = ownerNameNext, !n.isEmpty { a += ["--owner-name", n] }; ownerNameNext = nil
+        if let ph = ownerPhoneNext, !ph.isEmpty { a += ["--owner-phone", ph] }; ownerPhoneNext = nil
         if mode == .call && (!externalNext || requestedSpeakNext) { a.append("--speak") }
         requestedSpeakNext = false
-        if let id = requestIDNext { a += ["--request-id", id]; requestIDNext = nil }
         if practice { a.append("--practice") }
         if handoff.state == .on && !practice { a.append("--handoff") }
+        if let id = requestIDNext { a += ["--request-id", id]; requestIDNext = nil; handoff.state = .on }   // CLI가 끈 알림이 다음에 직접 거는 전화까지 이어지지 않게
+        if let b = briefNext, !b.isEmpty { a += ["--brief=" + b] }; briefNext = nil   // = 로 붙여야 '-'로 시작하는 자료도 값으로 읽힌다
         if externalNext { a += ["--brain", "external"]; externalNext = false }
         if let r = replayNext { a += ["--replay", r]; replayNext = nil }
         p.arguments = a
@@ -724,28 +800,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         p.environment = env
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
-        var pending = ""
+        var pending = Data()                                         // 글자 단위가 아니라 바이트로 모은다: 한글이 읽기 경계에서 잘리면 그 줄이 통째로 사라진다
         pipe.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData
             if d.isEmpty { h.readabilityHandler = nil; return }      // 프로세스가 끝나면 핸들러를 떼어 빈 읽기 무한 반복을 막는다
-            guard let s = String(data: d, encoding: .utf8) else { return }
             DispatchQueue.main.async {
-                pending += s.replacingOccurrences(of: "\r", with: "\n")   // 도구의 진행 표시(\r)가 엔진 줄과 붙지 않게
-                while let r = pending.range(of: "\n") {               // 줄이 잘려 들어와도 온전한 줄만 그린다
-                    let l = String(pending[..<r.lowerBound]); pending = String(pending[r.upperBound...])
+                pending.append(d)
+                while let i = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {   // 온전한 줄만 그린다. 도구의 진행 표시(\r)도 줄로 끊는다
+                    let l = String(decoding: pending[..<i], as: UTF8.self); pending = Data(pending[(i + 1)...])
                     if !l.isEmpty { self.render(l) }
                 }
             }
         }
-        p.terminationHandler = { _ in DispatchQueue.main.async {
+        p.terminationHandler = { q in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {   // 마지막 줄(결과)이 먼저 그려지게
+            guard self.proc === q else { return }
             self.clockTimer?.invalidate(); self.callKey.button.isEnabled = true
-            if !self.ended { self.showResult("ended", "통화가 끝났어요", "") }
+            if !self.ended {                                     // 엔진이 결과 없이 죽었다: 걸린 전화를 끊고 마이크를 되돌린다
+                self.showResult("failed", "통화 엔진이 멈췄어요", "걸려 있던 전화를 끊고 마이크를 되돌렸어요. 아이폰에서도 끊겼는지 확인해 주세요.")
+                self.recover("hangup")
+            }
         } }
         do {
             try p.run(); proc = p
             enter(practice ? .talking : .dialing); startClock()
             setStatus(practice ? "준비하는 중" : "전화 거는 중", Pal.green)
         } catch { setStatus("앱 엔진을 실행하지 못했어요", Pal.red) }
+    }
+
+    // 엔진이 비정상 종료해 전화 앱 마이크가 가상 장치로 남았을 때만 되돌린다 (표시 파일이 없으면 아무것도 하지 않는다)
+    func recover(_ how: String) {
+        let t = Process(); t.executableURL = URL(fileURLWithPath: pythonPath)
+        t.arguments = ["\(res)/agent.py", "0", "x", "--recover", how]; t.currentDirectoryURL = URL(fileURLWithPath: res)
+        var e = ProcessInfo.processInfo.environment; e["AICALL_DATA"] = support.path; e["PYTHONDONTWRITEBYTECODE"] = "1"; t.environment = e
+        t.standardOutput = FileHandle.nullDevice; t.standardError = FileHandle.nullDevice
+        try? t.run()
     }
 
     // ---- 대화 목록
@@ -835,10 +923,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         case "종료": sys("상대가 전화를 끊었어요")
         case "입력실패": sys("키패드가 눌리지 않았어요", Pal.red)
         case "오류": sys(body, Pal.red)
+        case "질문": sys("AI가 확인하는 중 · " + body.drop { $0 != " " }.trimmingCharacters(in: .whitespaces))
+        case "답필요":
+            askID = Int(body.dropFirst().prefix { $0.isNumber }) ?? 0
+            askTitle.stringValue = body.drop { $0 != " " }.trimmingCharacters(in: .whitespaces); askField.stringValue = ""; askBox.isHidden = false
+            win.makeFirstResponder(askField); NSApp.requestUserAttention(.criticalRequest)
+        case "답변":
+            if Int(body.dropFirst().prefix { $0.isNumber }) == askID { askBox.isHidden = true }
+            sys("답을 찾아 AI에게 전했어요")
+        case "이어가기":
+            banner.isHidden = true; setStatus(self.line == "human" ? "사람과 통화" : "자동 안내", Pal.green); sys(body)
         case "넘겨받기":
             setStatus("직접 입력이 필요해요", Pal.orange)
             bannerTitle.stringValue = body; banner.isHidden = false
-            sys("AI가 기다리는 중")
+            sys("AI가 듣기를 멈추고 기다려요")
             NSApp.requestUserAttention(.criticalRequest); NSSound(named: "Glass")?.play()
         default: break                                                // 지연·판정·사용량 같은 내부 기록은 파일에만 남긴다
         }

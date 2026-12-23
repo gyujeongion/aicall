@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """aicall — AICall 앱으로 내 번호 전화를 걸고 조종하는 CLI (클로드 코드·Codex·agy 등 에이전트용).
 
-  aicall call 0212345678|연락처이름 "목적..." [--speak] [--practice] [--no-handoff] [--brain auto|external] [--follow]
+  aicall call 0212345678|연락처이름 "목적..." [--lang auto|ko|en|th] [--name 이름] [--phone 번호] [--speak] [--practice] [--no-handoff] [--brain auto|external] [--brief "준비 자료"] [--brief-file 파일] [--follow] [--until-question]
+                                             # 언어는 번호로 정한다: +66=태국어, 그 밖의 +해외=영어, 국내=한국어. --lang으로 바꾼다
   aicall events [--since N] [--wait 10]      # 새 발화·상태 이벤트 (JSON)
+  aicall follow [--since N] [--until-question]   # 끝날 때까지 이벤트를 줄로 본다. --until-question: AI가 답을 필요로 하면 종료 코드 3으로 바로 돌아온다
+  aicall answer "네, 여덟 시도 괜찮아요" --id 번호   # 통화 중 AI의 질문에 답한다 → AI가 바로 상대에게 말한다
   aicall press 1        aicall say "안녕하세요"        aicall end success "요약"
-  aicall status         aicall config [--llm openai:gpt-6-luna] [--tts say:Yuna] [--introduce on|off]
+  aicall resume                               # 내가 직접 입력(주민번호 등)을 마쳤다: 멈췄던 AI가 다시 듣는다
+  aicall status                               # 진행 중인 통화. 없으면 마지막 통화의 결과·기록 위치
+  aicall config [--llm openai:gpt-6-luna] [--tts say:Yuna] [--introduce on|off] [--opener on|off] [--max-minutes 5] [--name-en 이름] [--phone-en 번호] [--voice-en live:gpt-live-1:cedar] [--name-th 이름] [--phone-th 번호] [--voice-th live:gpt-live-1:cedar]
   aicall contacts 이름                        # 맥 연락처에서 이름으로 번호 찾기 (권한은 앱에 있다)
   aicall doctor [--json]                      # 설치·설정 점검 (무엇이 빠졌고 어떻게 고치는지)
   aicall setup [--key sk-...] [--name 이름] [--phone 번호]   # API 키·내 이름·번호 저장 (빠진 값은 물어본다)
@@ -68,11 +73,15 @@ INSTALL = "curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/
 
 
 def norm_phone(s):
-    """어떻게 쓰든 국내 번호 숫자로 맞춘다: +82-10-…, 82 10 …, (010) …, 010.…, 010 … → 010…  (+82 뒤 0이 있어도 됨)"""
-    d = re.sub(r"\D", "", s or "")
-    if d.startswith("82") and len(d) >= 10:   # 국내 번호는 8로 시작하지 않는다 → 82로 시작하면 국가번호
-        d = "0" + d[2:].lstrip("0")
-    return d
+    """번호 정규화: 한국(+82·82…)은 국내 0…으로, 그 밖의 +국제번호(+66·+1 등)는 +와 숫자를 그대로 보존한다."""
+    raw = (s or "").strip()
+    plus = raw.startswith("+")
+    d = re.sub(r"\D", "", raw)
+    if not d:
+        return ""
+    if d.startswith("82") and len(d) >= 10:   # 국내 번호는 8로 시작하지 않는다 → 82로 시작하면 한국 국가번호
+        return "0" + d[2:].lstrip("0")
+    return ("+" + d) if plus else d
 
 
 def lookup(q, wait=60):
@@ -166,6 +175,67 @@ def setup(key, name, phone):
         os.makedirs(DATA, exist_ok=True); json.dump(c, open(CFG, "w"), ensure_ascii=False, indent=2)
 
 
+FLAGS = {"call": {"--lang": 1, "--name": 1, "--phone": 1, "--brain": 1, "--speak": 0, "--practice": 0, "--no-handoff": 0, "--handoff": 0, "--follow": 0,
+                  "--brief": 1, "--brief-file": 1, "--until-question": 0},
+         "follow": {"--since": 1, "--until-question": 0}, "answer": {"--id": 1},
+         "events": {"--since": 1, "--wait": 1}}
+
+
+def check_flags(cmd, rest):
+    """모르는 옵션·값 빠진 옵션은 걸기 전에 막는다. 조용히 무시하면 다른 언어·다른 설정으로 전화가 나간다."""
+    known, i = FLAGS[cmd], 0
+    while i < len(rest):
+        if rest[i] not in known:
+            sys.exit(json.dumps({"error": f"모르는 옵션이나 남는 값: {rest[i]} — 용건은 따옴표로 묶어 주세요", "options": list(known)}, ensure_ascii=False))
+        if known[rest[i]] and (i + 1 >= len(rest) or rest[i + 1].startswith("--")):
+            sys.exit(json.dumps({"error": f"{rest[i]} 값이 없어요"}, ensure_ascii=False))
+        i += 1 + known[rest[i]]
+
+
+def last_call():
+    """마지막 통화의 기록 파일에서 결과를 읽는다 (통화가 끝나면 엔진이 사라져 물어볼 곳이 없다)."""
+    d = f"{DATA}/calls"
+    logs = [f for f in os.listdir(d) if f.endswith(".md")] if os.path.isdir(d) else []
+    if not logs:
+        return None
+    p = os.path.join(d, max(logs))
+    m = re.search(r"^결과: (\S+) — (.*)$", open(p).read(), re.M)
+    return {"number": max(logs)[:-3].split("_", 2)[-1], "outcome": m[1] if m else "unknown", "summary": m[2] if m else "결과가 기록되지 않았어요", "log": p}
+
+
+def follow(s, since, until_question=False):
+    """이벤트를 줄로 찍는다. 성공이면 0, 아니면 1로 끝난다. until_question이면 AI가 답을 필요로 하는 순간 3으로 끝나 세션이 깨어난다."""
+    while True:
+        try:
+            r = api("GET", f"/events?since={since}&wait=15", session=s)
+        except (OSError, ValueError):
+            # 엔진이 먼저 종료됐어도 최종 결과는 해당 통화 기록에서 회수한다.
+            log = s.get("log", "")
+            text = open(log).read() if os.path.isfile(log) else ""
+            result = re.search(r"^결과: (.+)$", text, re.M)
+            if not result:
+                sys.exit(json.dumps({"error": "통화 엔진 연결 종료 — 기록 확인", "log": log}, ensure_ascii=False))
+            print("결과: " + result[1], flush=True)
+            sys.exit(0 if result[1].split()[0] == "success" else 1)
+        outcome, asked = None, []
+        for e in r["events"]:
+            print(f"{e['t']} {e['tag']}: {e['text']}", flush=True)
+            if e["tag"] == "결과":
+                outcome = e["text"].split()[0]
+            elif e["tag"] == "답필요":
+                asked.append(e["text"])
+            elif e["tag"] == "답변":                       # 그사이 이미 답한 질문
+                asked = [q for q in asked if q.split()[0] != e["text"].split()[0]]
+        since = r["next"]
+        if outcome or r["ended"]:
+            sys.exit(0 if outcome == "success" else 1)
+        if until_question and asked:
+            n = asked[-1].split()[0].lstrip("#")
+            print(json.dumps({"question": asked[-1], "id": int(n), "next": since,
+                              "then": f'35초 안에: aicall answer "상대에게 전할 답" --id {n}  →  aicall follow --since {since} --until-question'}, ensure_ascii=False), flush=True)
+            sys.exit(3)
+
+
 def out(o):
     print(json.dumps(o, ensure_ascii=False, indent=None))
 
@@ -175,7 +245,7 @@ def main():
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return
     cmd = a[0]
-    if cmd in ("press", "say") and len(a) < 2:
+    if cmd in ("press", "say", "answer") and len(a) < 2:
         sys.exit(json.dumps({"error": f"{cmd}에 입력값이 필요합니다"}, ensure_ascii=False))
     flag = lambda f: f in a
     opt = lambda f, d=None: a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
@@ -185,8 +255,13 @@ def main():
             sys.exit(json.dumps({"error": "사용법: aicall call 번호 용건"}, ensure_ascii=False))
         if state():
             sys.exit(json.dumps({"error": "이미 통화 중", "state": state()}, ensure_ascii=False))
+        if a[1].startswith("--") or a[2].startswith("--"):
+            sys.exit(json.dumps({"error": "번호와 용건을 먼저 쓰고 옵션은 뒤에 붙여 주세요: aicall call 번호 용건 --lang th"}, ensure_ascii=False))
+        check_flags("call", a[3:])
         num, task = a[1], a[2]
         callee = None
+        if re.search(r"[,;/]|내선|\bext", num, re.I):     # 숫자만 남기면 내선까지 붙은 엉뚱한 번호가 된다
+            sys.exit(json.dumps({"error": "번호 하나만 적어 주세요. 내선은 용건에 '내선 123번을 누른다'로 적어요"}, ensure_ascii=False))
         if re.search(r"[^\W\d_]", num) and not flag("--practice"):   # 글자가 있으면 연락처 이름
             r = lookup(num)
             if r.get("error"):
@@ -197,14 +272,29 @@ def main():
                                      "matches": r["matches"]}, ensure_ascii=False))
             num, callee = m["number"], f"{m['name']} · {m['label']}"
         num = norm_phone(num) or num
-        if (not flag("--practice") and not re.fullmatch(r"[0-9]{3,12}", num)) or not task.strip():
+        if (not flag("--practice") and not re.fullmatch(r"\+?[0-9]{3,15}", num)) or not task.strip():
             sys.exit(json.dumps({"error": "번호와 용건을 확인해 주세요"}, ensure_ascii=False))
         if opt("--brain", "auto") not in ("auto", "external"):
             sys.exit(json.dumps({"error": "brain은 auto 또는 external"}, ensure_ascii=False))
+        lang = opt("--lang", "auto")
+        if lang not in ("auto", "ko", "en", "th"):
+            sys.exit(json.dumps({"error": "lang은 auto, ko, en 또는 th"}, ensure_ascii=False))
         os.makedirs(REQ, exist_ok=True)
         rid = uuid.uuid4().hex[:8]
-        req = {"number": num, "task": task, "speak": flag("--speak"), "practice": flag("--practice"), "handoff": not flag("--no-handoff"),
+        req = {"number": num, "task": task, "lang": lang, "speak": flag("--speak"), "practice": flag("--practice"), "handoff": not flag("--no-handoff"),
                "brain": opt("--brain", "auto"), "request_id": rid, "expires_at": time.time() + 30}
+        if opt("--name"):
+            req["owner_name"] = opt("--name")
+        if opt("--phone"):
+            req["owner_phone"] = opt("--phone")
+        brief = opt("--brief", "")
+        if opt("--brief-file"):
+            with open(os.path.expanduser(opt("--brief-file"))) as f:
+                brief = (brief + "\n" + f.read()).strip()
+        if len(brief) > 20000:
+            sys.exit(json.dumps({"error": "준비 자료는 2만 자까지예요 — 이번 용건에 필요한 것만 넣어 주세요"}, ensure_ascii=False))
+        if brief:
+            req["brief"] = brief
         if callee:
             req["callee"] = callee
         json.dump(req, open(f"{REQ}/{rid}.tmp", "w"), ensure_ascii=False)
@@ -220,31 +310,8 @@ def main():
                 sys.exit(json.dumps(s, ensure_ascii=False))
             sys.exit(json.dumps({"error": "앱이 요청을 받지 않음 (AICall 실행·권한 확인)"}, ensure_ascii=False))
         out({"started": True, "stage": "preflight", **s})
-        if flag("--follow"):
-            since = 0
-            final_outcome = None
-            while True:
-                try:
-                    r = api("GET", f"/events?since={since}&wait=15", session=s)
-                except (OSError, ValueError):
-                    # 엔진이 먼저 종료됐어도 최종 결과는 해당 통화 기록에서 회수한다.
-                    log = s.get("log", "")
-                    text = open(log).read() if os.path.isfile(log) else ""
-                    result = re.search(r"^결과: (.+)$", text, re.M)
-                    if result:
-                        print("결과: " + result[1], flush=True)
-                        final_outcome = result[1].split()[0]
-                        break
-                    sys.exit(json.dumps({"error": "통화 엔진 연결 종료 — 기록 확인", "log": log}, ensure_ascii=False))
-                for e in r["events"]:
-                    print(f"{e['t']} {e['tag']}: {e['text']}", flush=True)
-                    if e['tag'] == '결과':
-                        final_outcome = e['text'].split()[0]
-                since = r["next"]
-                if r["ended"]:
-                    break
-            if final_outcome != "success":
-                sys.exit(1)
+        if flag("--follow") or flag("--until-question"):
+            follow(s, 0, flag("--until-question"))
     elif cmd == "contacts":
         if len(a) < 2:
             sys.exit(json.dumps({"error": "사용법: aicall contacts 이름"}, ensure_ascii=False))
@@ -253,22 +320,60 @@ def main():
             sys.exit(json.dumps(r, ensure_ascii=False))
         out(r)
     elif cmd == "events":
+        check_flags("events", a[1:])
+        if not state():                                 # 끝난 뒤에 물어도 결과를 받는다
+            out({"events": [], "ended": True, "last": last_call()}); return
         out(api("GET", f"/events?since={opt('--since', '0')}&wait={opt('--wait', '10')}"))
     elif cmd == "press":
-        out(api("POST", "/press", {"keys": a[1]}))
+        try:
+            out(api("POST", "/press", {"keys": a[1]}))
+        except urllib.error.HTTPError as e:             # 409: 안 눌렸다 (반복 입력·키패드 실패)
+            sys.exit(e.read().decode())
+    elif cmd == "follow":
+        check_flags("follow", a[1:])
+        s = state()
+        if not s:
+            last = last_call(); out({"ended": True, "last": last}); sys.exit(0 if last and last["outcome"] == "success" else 1)
+        follow(s, int(opt("--since", "0")), flag("--until-question"))
+    elif cmd == "answer":
+        check_flags("answer", a[2:])
+        if not (opt("--id") or "").isdigit():       # 번호 없이 보내면 늦은 답이 다음 통화 상대에게 전해질 수 있다
+            sys.exit(json.dumps({"error": "질문 번호가 필요해요: aicall answer \"답\" --id 번호 ('답필요' 이벤트의 # 뒤 숫자)"}, ensure_ascii=False))
+        try:
+            out(api("POST", "/answer", {"text": a[1], "id": int(opt("--id"))}))
+        except urllib.error.HTTPError as e:             # 409: 이미 끝났거나 기다리는 질문이 없다
+            sys.exit(e.read().decode())
     elif cmd == "say":
         out(api("POST", "/say", {"text": a[1]}))
+    elif cmd == "resume":
+        try:
+            out(api("POST", "/" + cmd, {}))
+        except urllib.error.HTTPError as e:             # 409: 이미 끝난 통화·연습 통화
+            sys.exit(e.read().decode())
     elif cmd == "end":
         out(api("POST", "/end", {"outcome": a[1] if len(a) > 1 else "success", "summary": a[2] if len(a) > 2 else ""}))
     elif cmd == "status":
-        s = state(); out(api("GET", "/status") if s else {"active": False})
+        s = state(); out(api("GET", "/status") if s else {"active": False, "last": last_call()})
     elif cmd == "config":
         c = json.load(open(CFG)) if os.path.exists(CFG) else {}
         for k in ("stt", "llm", "tts"):
             if opt("--" + k):
                 c[k] = opt("--" + k)
+        for flag_name, key_name in (
+            ("--tts-en", "tts_en"), ("--voice-en", "voice_en"), ("--name-en", "owner_name_en"), ("--phone-en", "owner_phone_en"),
+            ("--tts-th", "tts_th"), ("--voice-th", "voice_th"), ("--name-th", "owner_name_th"), ("--phone-th", "owner_phone_th"),
+        ):
+            if opt(flag_name):
+                c[key_name] = opt(flag_name)
+        if opt("--max-minutes"):                        # 통화 제한 시간 (음성 모델 비용이 시간으로 나간다)
+            m = float(opt("--max-minutes"))
+            if not 1 <= m <= 30:
+                sys.exit(json.dumps({"error": "max-minutes는 1-30"}, ensure_ascii=False))
+            c["max_minutes"] = m
         if opt("--introduce"):                          # 사람에게 AI라고 먼저 밝히기 (기본 on)
             c["introduce"] = opt("--introduce") != "off"
+        if opt("--opener"):                             # 준비한 첫마디를 바로 내기 (시험 기능, 기본 off)
+            c["opener"] = opt("--opener") == "on"
         os.makedirs(DATA, exist_ok=True); json.dump(c, open(CFG, "w"), ensure_ascii=False, indent=2); out(c)
     elif cmd == "doctor":
         res = checks()

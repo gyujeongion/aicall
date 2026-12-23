@@ -21,7 +21,9 @@ let keep = Set((args.count > 2 ? args[2] : "com.apple.FaceTime").split(separator
 let key = ProcessInfo.processInfo.environment["DEEPGRAM_API_KEY"] ?? ""
 if key.isEmpty && pcmFd < 0 { print("E|no DEEPGRAM_API_KEY"); exit(2) }
 
-var req = URLRequest(url: URL(string: "wss://api.deepgram.com/v1/listen?model=nova-3&language=ko&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=500&smart_format=true")!)
+let rawLang = ProcessInfo.processInfo.environment["AICALL_LANG"] ?? "ko"
+let sttLang = ["ko", "en", "th"].contains(rawLang) ? rawLang : "ko"
+var req = URLRequest(url: URL(string: "wss://api.deepgram.com/v1/listen?model=nova-3&language=\(sttLang)&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&endpointing=500&smart_format=true")!)
 req.setValue("Token \(key)", forHTTPHeaderField: "Authorization")
 var levelPeak: Float = 0
 let levelTimer = DispatchSource.makeTimerSource(queue: .main)
