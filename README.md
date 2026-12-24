@@ -1,14 +1,26 @@
-# AICall — AI 통화
+<div align="center">
 
-**AI가 내 아이폰 번호로 대신 전화합니다. 맥에서 돌아갑니다.**
+<img src="docs/icon.png" width="112" alt="">
+
+# AICall
+
+**AI가 내 아이폰 번호로 대신 전화하는 맥 앱**
+
+광고 문자 080 수신거부, 식당 예약, 영업시간 문의
+
+[설치](#설치) &nbsp;|&nbsp; [처음 설정 안내](docs/setup-ko.md) &nbsp;|&nbsp; [English](README.en.md)
+
+<img src="docs/demo-ko.webp" width="800" alt="080 수신거부 전화를 걸어 1번을 누르고, 광고 보낸 번호를 입력하고, 등록을 마치는 화면">
+
+</div>
 
 AI가 대신 걸어 주는 전화는 보통 그 서비스가 가진 번호로 나갑니다. 받는 쪽 화면에는 모르는 번호가 뜨고, 그래서 안 받거나 광고로 넘깁니다. AICall은 맥에 들어 있는 전화 앱으로 내 아이폰 회선을 씁니다. 상대 화면에는 내 번호가 뜹니다.
 
 번호와 용건을 적으면 전화를 겁니다. 자동 안내가 받으면 번호를 누르고, 사람이 받으면 대화합니다.
 
-![전화 거는 중, 사람과 통화, 결과 화면](docs/screens.png)
+사람과 통화하는 예시 화면입니다.
 
-[English README](README.en.md)
+![전화 거는 중, 사람과 통화, 결과 화면](docs/screens.png)
 
 ## 준비물
 
@@ -19,15 +31,7 @@ AI가 대신 걸어 주는 전화는 보통 그 서비스가 가진 번호로 �
 
 ## 설치
 
-먼저 아이폰 전화를 맥에 연결해 둡니다. 맥의 전화 앱으로 한 통 걸어서 되는지 확인하세요. 순서는 **[처음 설정 안내](docs/setup-ko.md)**에 있습니다.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh
-```
-
-끝나면 앱이 열리고 빠진 것을 물어봅니다. OpenAI 키, 전화에서 밝힐 내 이름, 내 번호입니다. 권한은 시스템 설정에서 직접 켭니다.
-
-터미널이나 코딩 에이전트로 하려면 `aicall doctor`가 같은 점검표를 보여 주고, `aicall setup`이 같은 값을 저장합니다.
+먼저 아이폰 전화를 맥에 연결해 둡니다. 맥의 전화 앱으로 한 통 걸어서 되는지 확인하세요. 순서는 [처음 설정 안내](docs/setup-ko.md)에 있습니다.
 
 ### 클로드 코드나 Codex로 설치
 
@@ -43,11 +47,22 @@ https://github.com/gyujeongion/aicall 설치해 줘. AGENTS.md 순서대로 해 
 /aicall 0801234567 광고 문자 수신거부해 줘. 문자 보낸 번호는 01012345678
 ```
 
+### 터미널로 설치
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh
+```
+
+끝나면 앱이 열리고 빠진 것을 물어봅니다. OpenAI 키, 전화에서 밝힐 내 이름, 내 번호입니다. 권한은 시스템 설정에서 직접 켭니다.
+
+터미널이나 코딩 에이전트로 하려면 `aicall doctor`가 같은 점검표를 보여 주고, `aicall setup`이 같은 값을 저장합니다.
+
 ## 쓰는 법
 
 **앱에서:** 번호나 맥 연락처의 이름을 넣고 용건을 적은 뒤 엔터를 누릅니다. 전에 걸었던 전화는 첫 화면의 최근 통화에서 눌러 다시 채웁니다. 받아쓴 내용이 실시간으로 올라오고, 언제든 끊을 수 있습니다. *통화 소리를 내 스피커로 듣기*를 끄면 글로만 봅니다.
 
-**터미널이나 에이전트에서:**
+<details>
+<summary><b>터미널 명령, 통화 언어, 통화 중 질문, MCP</b></summary>
 
 ```bash
 aicall call 0212345678 "토요일 저녁 7시에 두 명 자리 있는지 물어봐 줘. 없으면 끝내." --follow
@@ -71,6 +86,8 @@ aicall follow --until-question                        # 이어서 지켜봅니�
 준비 자료는 AI가 상대에게 말할 수 있습니다. 예산 상한처럼 상대가 알면 안 되는 것은 넣지 마세요.
 
 `mcp_server.py`는 같은 기능을 MCP 도구(`call_start`, `call_events`, `call_press`, `call_say`, `call_end`, `call_status`, `call_answer`, `call_resume`)로 내놓습니다. 클로드 코드나 Codex 같은 에이전트가 전화를 걸고 중간에 끼어들 수 있습니다. 번호는 어떤 형식이든 받습니다: `01012345678`, `010 1234 5678`, `+82-10-1234-5678`.
+
+</details>
 
 ## 원리
 

@@ -1,24 +1,28 @@
+<div align="center">
+
+<img src="docs/icon.png" width="112" alt="">
+
 # AICall
 
-**An AI that makes phone calls for you — from your own iPhone number, on your Mac.**
+**A Mac app that makes phone calls for you, from your own iPhone number**
+
+Opt out of marketing texts, book a table, ask opening hours
+
+[Install](#install) &nbsp;|&nbsp; [한국어](README.md)
+
+<img src="docs/demo-en.webp" width="800" alt="AICall dials a Korean opt-out line, presses 1, types the sender's number and finishes">
+
+</div>
 
 Type a number and what you want done. AICall dials through the built-in macOS Phone app, presses the right keys when a phone menu answers, and holds the conversation when a person picks up.
+
+A call with a person (example):
 
 ![Dialing, talking to a person, and the result](docs/screens.png)
 
 ## Install
 
-> 한국어: **[README](README.md)** · **[처음 설정 안내](docs/setup-ko.md)**
-
 Before you start: turn on **Calls on Other Devices** on your iPhone (Settings → Apps → Phone) for this Mac, and **Calls from iPhone** in the Mac Phone app settings. Make one normal call from the Phone app to check it works.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh
-```
-
-One command installs everything and opens the app. On first launch AICall checks what's missing and asks for the rest — your OpenAI API key, the name it introduces you by, and your number. Anything it can't fix itself is listed with the exact command to run.
-
-Prefer the terminal or a coding agent? `aicall doctor` shows the same checklist, `aicall setup` saves the same settings.
 
 ### Install with Claude Code or Codex
 
@@ -34,11 +38,22 @@ You still link the iPhone, type the Mac password, grant permissions and enter th
 /aicall 0801234567 opt me out of marketing texts. They came from 01012345678
 ```
 
+### Install from the terminal
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh
+```
+
+One command installs everything and opens the app. On first launch AICall checks what's missing and asks for the rest — your OpenAI API key, the name it introduces you by, and your number. Anything it can't fix itself is listed with the exact command to run.
+
+Prefer the terminal or a coding agent? `aicall doctor` shows the same checklist, `aicall setup` saves the same settings.
+
 ## Use
 
 **In the app:** enter a number — or a name from your Mac Contacts — and the task ("opt out of marketing texts", "ask if there's a table for two at 7 on Saturday"), press call. Watch the transcript live, hang up any time. Turn off *hear call audio* to follow it as text only.
 
-**From a terminal or an agent:**
+<details>
+<summary><b>Terminal commands, call language, mid-call questions, MCP</b></summary>
 
 ```bash
 aicall call 0212345678 "Ask if a table for 2 is free Saturday 7pm. If not, end(needs_user)." --follow
@@ -62,6 +77,8 @@ aicall follow --until-question                    # keep watching
 The AI may say anything in the brief out loud, so leave out things like your maximum budget.
 
 `mcp_server.py` exposes the same as MCP tools (`call_start`, `call_events`, `call_press`, `call_say`, `call_end`, `call_status`, `call_answer`, `call_resume`), so Claude Code, Codex and other agents can place and steer calls. Numbers are accepted in any format: `01012345678`, `010 1234 5678`, `+82-10-1234-5678`.
+
+</details>
 
 ## How it works
 
