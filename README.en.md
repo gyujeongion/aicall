@@ -18,7 +18,21 @@ curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh 
 
 One command installs everything and opens the app. On first launch AICall checks what's missing and asks for the rest — your OpenAI API key, the name it introduces you by, and your number. Anything it can't fix itself is listed with the exact command to run.
 
-Prefer the terminal or a coding agent? `aicall doctor` shows the same checklist, `aicall setup` saves the same settings. See [AGENTS.md](AGENTS.md).
+Prefer the terminal or a coding agent? `aicall doctor` shows the same checklist, `aicall setup` saves the same settings.
+
+### Install with Claude Code or Codex
+
+Paste this:
+
+```text
+Install https://github.com/gyujeongion/aicall for me. Follow AGENTS.md.
+```
+
+You still link the iPhone, type the Mac password, grant permissions and enter the OpenAI key yourself. The installer also adds an `/aicall` skill. Open a new session and use it like this (`$aicall` in Codex):
+
+```text
+/aicall 0801234567 opt me out of marketing texts. They came from 01012345678
+```
 
 ## Use
 

@@ -27,7 +27,21 @@ curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh 
 
 끝나면 앱이 열리고 빠진 것을 물어봅니다. OpenAI 키, 전화에서 밝힐 내 이름, 내 번호입니다. 권한은 시스템 설정에서 직접 켭니다.
 
-터미널이나 코딩 에이전트로 하려면 `aicall doctor`가 같은 점검표를 보여 주고, `aicall setup`이 같은 값을 저장합니다. 에이전트에게 맡길 때는 [AGENTS.md](AGENTS.md)를 읽히세요.
+터미널이나 코딩 에이전트로 하려면 `aicall doctor`가 같은 점검표를 보여 주고, `aicall setup`이 같은 값을 저장합니다.
+
+### 클로드 코드나 Codex로 설치
+
+아래 글을 그대로 붙여 넣습니다.
+
+```text
+https://github.com/gyujeongion/aicall 설치해 줘. AGENTS.md 순서대로 해 줘.
+```
+
+아이폰 연결, 맥 비밀번호, 권한, OpenAI 키는 직접 해야 합니다. 설치할 때 `/aicall` 스킬도 같이 들어갑니다. 새 세션을 열고 이렇게 씁니다. Codex에서는 `$aicall`입니다.
+
+```text
+/aicall 0801234567 광고 문자 수신거부해 줘. 문자 보낸 번호는 01012345678
+```
 
 ## 쓰는 법
 

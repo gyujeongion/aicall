@@ -2,6 +2,7 @@
 # AICall one-line installer:
 #   curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh
 # Installs: sox, ffmpeg (Homebrew) · Python venv with websockets · AICall Mic/Speaker audio device · AICall.app · `aicall` CLI.
+# Also installs the /aicall skill for Claude Code and Codex when they are set up on this Mac.
 # Re-running updates everything in place. After install the app opens and asks for your OpenAI key, name and number.
 set -e
 REPO="https://github.com/gyujeongion/aicall"
@@ -44,7 +45,13 @@ else
     rm -rf vmic/AICall.driver && ditto -x -k /tmp/AICall.driver.zip vmic/
   fi
   echo "Installing the audio device needs your Mac password:"
-  sudo cp -R vmic/AICall.driver /Library/Audio/Plug-Ins/HAL/ && sudo killall coreaudiod
+  if ( : </dev/tty ) 2>/dev/null; then
+    sudo cp -R vmic/AICall.driver /Library/Audio/Plug-Ins/HAL/ && sudo killall coreaudiod
+  else                                                       # run by a coding agent (no terminal): macOS password window
+    osascript -e 'on run a' \
+      -e 'do shell script "cp -R " & quoted form of (item 1 of a) & " /Library/Audio/Plug-Ins/HAL/ && killall coreaudiod" with prompt "AICall installs its audio device (AICall Mic / Speaker)." with administrator privileges' \
+      -e 'end run' "$SRC/vmic/AICall.driver" || die "The audio device was not installed. Run this command again and enter your Mac password."
+  fi
 fi
 
 step "AICall.app"
@@ -54,6 +61,15 @@ rm -rf /Applications/AICall.app && ditto dist/AICall.app /Applications/AICall.ap
 
 step "aicall CLI"
 ln -sf "$SRC/aicall" "$(brew --prefix)/bin/aicall"
+
+step "/aicall skill (Claude Code, Codex)"
+skill() {                                                    # $1 = skills folder. Leaves someone else's "aicall" skill alone
+  local d="$1/aicall"
+  if [[ -e "$d" || -L "$d" ]] && ! grep -qs "github.com/gyujeongion/aicall" "$d/SKILL.md"; then echo "kept your own skill: $d"; return; fi
+  mkdir -p "$d" && cp skills/aicall/SKILL.md "$d/SKILL.md" && echo "$d"
+}
+if [[ -d "$HOME/.claude" ]] || command -v claude >/dev/null; then skill "$HOME/.claude/skills"; fi
+if [[ -d "$HOME/.codex" ]] || command -v codex >/dev/null; then skill "$HOME/.agents/skills"; fi
 
 step "Done"
 echo "The app is opening and will walk you through the rest (OpenAI key, your name and number, permissions)."

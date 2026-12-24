@@ -6,15 +6,17 @@ Instructions for a coding agent (Claude Code, Codex, …) helping a user install
 
 0. Check the iPhone is linked: iPhone Settings → Apps → Phone → Calls on Other Devices → this Mac on; Mac Phone app settings → Calls from iPhone on. The Mac must be in Korean (`aicall doctor` checks). Full Korean guide: `docs/setup-ko.md`.
 1. Run the installer: `curl -fsSL https://raw.githubusercontent.com/gyujeongion/aicall/main/install.sh | zsh`
-   It needs the user's Mac password once (to install the audio device) — let the user type it.
+   Allow at least 10 minutes. It needs the user's Mac password once (to install the audio device). Without a terminal it opens a macOS password window; tell the user to expect it and let them type it.
+   It also installs the `/aicall` skill (`skills/aicall/SKILL.md`) into `~/.claude/skills` and, for Codex, `~/.agents/skills`. An existing skill with the same name is kept.
 2. Run `aicall doctor`. Each `✗` line prints the command that fixes it. Repeat until it says ready.
    `aicall doctor --json` gives the same list as `[{id, name, ok, fix}]`.
-3. Save the user's settings — ask the user for each value, never invent one:
+3. Have the user enter the OpenAI key, name and number on the app's first-run screen, so the key stays out of the chat. Or save them from the terminal; ask for each value, never invent one:
    `aicall setup --key <OpenAI key> --name <name to introduce them by> --phone <their number>`
    The number may be in any format (`01012345678`, `+82 10 …`); it is stored as digits.
 4. Permissions can only be granted by the user, in System Settings → Privacy & Security:
-   **Accessibility** (macOS 27: *Device Control & Data Access*), **Screen & System Audio Recording** (system audio only) and **Microphone** for *AICall*. **Contacts** is optional (call by name).
+   `aicall doctor` does not check these. **Accessibility** (macOS 27: *Device Control & Data Access*), **Screen & System Audio Recording** (system audio only) and **Microphone** for *AICall*. **Contacts** is optional (call by name).
 5. Smoke test without a phone call: `aicall call 0 "say hello" --practice --follow` (uses the Mac mic and speakers).
+6. Tell the user to start a new session, then call with `/aicall <number> <task>` (Codex: `$aicall`).
 
 Where things live:
 
